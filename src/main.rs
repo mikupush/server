@@ -91,6 +91,7 @@ async fn main() -> std::io::Result<()> {
                         .use_last_modified(true))
             )
             .service(routes::post_file)
+            .service(routes::post_files_status)
             .service(routes::delete_file)
             .service(routes::post_upload_file)
             .service(routes::post_upload_part)

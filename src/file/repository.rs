@@ -18,6 +18,7 @@ use crate::config::Settings;
 use crate::database::{get_database_connection, DbPool};
 use crate::file::{FileUpload, FileUploadModel};
 use crate::schema::file_uploads;
+use chrono::NaiveDateTime;
 use diesel::result::Error as DieselError;
 use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use r2d2::Error as PoolError;
@@ -48,6 +49,10 @@ impl From<DieselError> for FileUploadRepositoryError {
 
 pub trait FileUploadRepository {
     fn find_by_id(&self, file_upload_id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError>;
+    fn find_expirations(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError>;
     fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError>;
     fn delete(&self, file_upload_id: &Uuid) -> Result<(), FileUploadRepositoryError>;
     fn save(&self, file_upload: &FileUpload) -> Result<(), FileUploadRepositoryError>;
@@ -68,6 +73,17 @@ impl FileUploadRepository for InMemoryFileUploadRepository {
     fn find_by_id(&self, file_upload_id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError> {
         let items = self.file_uploads.lock().unwrap();
         Ok(items.get(&file_upload_id).cloned())
+    }
+
+    fn find_expirations(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError> {
+        let items = self.file_uploads.lock().unwrap();
+        let expirations = ids.iter()
+            .filter_map(|id| items.get(id).map(|file| (*id, file.expires_at)))
+            .collect();
+        Ok(expirations)
     }
 
     fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {
@@ -143,6 +159,18 @@ where
 
         trace_time.trace();
         Ok(mapped)
+    }
+
+    fn find_expirations(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError> {
+        let mut connection = self.db_pool.get()?;
+        let records = file_uploads::table
+            .filter(file_uploads::id.eq_any(ids))
+            .select((file_uploads::id, file_uploads::expires_at))
+            .load::<(Uuid, Option<NaiveDateTime>)>(&mut connection)?;
+        Ok(records.into_iter().collect())
     }
 
     fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {

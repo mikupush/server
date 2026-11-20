@@ -52,6 +52,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/files/status:
+    post:
+      summary: Check file registration status in a batch
+      description: Returns one result per submitted UUID in request order, including repeated UUIDs.
+      operationId: getFilesStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    format: uuid
+            example:
+              files: [acdb1260-d4de-4aab-a3a9-02665ae25771]
+      responses:
+        200:
+          description: File registration status for every requested UUID. An empty batch returns an empty array.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [files]
+                properties:
+                  files:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, status]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        status:
+                          type: string
+                          enum: [active, expired, not_found]
+                          description: Active means the registration exists and has no expiration or its expiration is in the future. Expired means its expiration has been reached and its registration is still stored. Not found means its registration is absent, including after cleanup.
+              example:
+                files:
+                  - id: acdb1260-d4de-4aab-a3a9-02665ae25771
+                    status: expired
+        400:
+          description: The body is invalid, contains an invalid UUID, or contains more than 100 entries (InvalidRequestBody).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        415:
+          description: The request has an unsupported content type (UnsupportedContentType).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        500:
+          description: Database or server error (DB or SERVER_ERROR).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/file/{id}:
     get:
       summary: Get registered file info
