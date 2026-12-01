@@ -17,12 +17,14 @@
 mod cache;
 #[path = "repository.rs"]
 mod contracts;
+mod filesystem;
 #[cfg(test)]
 mod memory;
 mod postgres;
 
 pub use cache::*;
 pub use contracts::*;
+pub use filesystem::FileSystemFileUploadRepository;
 #[cfg(test)]
 pub use memory::InMemoryFileUploadRepository;
 pub use postgres::*;
