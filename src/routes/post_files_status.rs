@@ -1,4 +1,3 @@
-use crate::cache::NoOpCache;
 use crate::clock::SystemClock;
 use crate::database::DbPool;
 use crate::file::{FileStatusEntry, FileStatusFinder, PostgresFileUploadRepository};
@@ -54,7 +53,7 @@ pub async fn post_files_status(
             .json(ErrorResponse::from(RouteError::InvalidRequestBody));
     }
 
-    let repository = PostgresFileUploadRepository::new(pool.get_ref().clone(), NoOpCache);
+    let repository = PostgresFileUploadRepository::new(pool.get_ref().clone());
     let finder = FileStatusFinder::new(repository, SystemClock);
     match web::block(move || finder.find(&files)).await {
         Ok(Ok(files)) => HttpResponse::Ok().json(FileStatusResponse { files }),

@@ -15,7 +15,10 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::Settings;
-use crate::file::{FileUploadRepository, PostgresFileUploadRepository};
+use crate::file::{
+    ExpiredFileUploadReader, FileUploadReadRepository, FileUploadWriteRepository,
+    PostgresFileUploadRepository,
+};
 use crate::storage::ObjectStorageRemover;
 use crate::file::FileDeleter;
 use std::thread;
@@ -42,9 +45,10 @@ pub fn start_cleanup_expired_files(settings: Settings) {
     });
 }
 
-pub fn cleanup_expired_files<FR, OSR>(repository: FR, deleter: FileDeleter<FR, OSR>)
+pub fn cleanup_expired_files<ER, FR, OSR>(repository: ER, deleter: FileDeleter<FR, OSR>)
 where
-    FR: FileUploadRepository + Clone,
+    ER: ExpiredFileUploadReader,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
     OSR: ObjectStorageRemover + Clone,
 {
     info!("starting cleanup of expired files");

@@ -14,153 +14,70 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
-use crate::database::{get_database_connection, DbPool};
-use crate::file::{FileUpload, FileUploadModel};
-use crate::schema::file_uploads;
+use std::collections::HashMap;
+
 use chrono::NaiveDateTime;
 use diesel::result::Error as DieselError;
 use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use r2d2::Error as PoolError;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use core::time::Duration;
 use uuid::Uuid;
-use crate::cache::{Cache, MokaCache};
+
+use crate::config::Settings;
+use crate::database::{DbPool, get_database_connection};
+use crate::file::{FileUpload, FileUploadModel};
+use crate::schema::file_uploads;
 use crate::tracing::ElapsedTimeTracing;
 
-#[derive(Debug)]
-pub enum FileUploadRepositoryError {
-    Pool(PoolError),
-    Db(DieselError),
+use super::{
+    ExpiredFileUploadReader, FileUploadExpirationReader, FileUploadReadRepository,
+    FileUploadRepositoryError, FileUploadWriteRepository,
+};
+
+#[derive(Debug, Clone)]
+pub struct PostgresFileUploadRepository {
+    db_pool: DbPool,
+}
+
+impl PostgresFileUploadRepository {
+    pub fn new(db_pool: DbPool) -> Self {
+        Self { db_pool }
+    }
+
+    pub fn get_with_settings(settings: &Settings) -> Self {
+        Self::new(get_database_connection(settings))
+    }
 }
 
 impl From<PoolError> for FileUploadRepositoryError {
     fn from(value: PoolError) -> Self {
-        Self::Pool(value)
+        Self::IO(format!("PostgreSQL connection pool: {value}"))
     }
 }
 
 impl From<DieselError> for FileUploadRepositoryError {
     fn from(value: DieselError) -> Self {
-        Self::Db(value)
+        Self::IO(format!("Diesel query failed: {value}"))
     }
 }
 
-pub trait FileUploadRepository {
-    fn find_by_id(&self, file_upload_id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError>;
-    fn find_expirations(
+impl FileUploadReadRepository for PostgresFileUploadRepository {
+    fn find_by_id(
         &self,
-        ids: &[Uuid],
-    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError>;
-    fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError>;
-    fn delete(&self, file_upload_id: &Uuid) -> Result<(), FileUploadRepositoryError>;
-    fn save(&self, file_upload: &FileUpload) -> Result<(), FileUploadRepositoryError>;
-}
-
-#[derive(Debug, Clone)]
-pub struct InMemoryFileUploadRepository {
-    file_uploads: Arc<Mutex<HashMap<Uuid, FileUpload>>>
-}
-
-impl InMemoryFileUploadRepository {
-    pub fn new(items: HashMap<Uuid, FileUpload>) -> Self {
-        Self { file_uploads: Arc::new(Mutex::new(items)) }
-    }
-}
-
-impl FileUploadRepository for InMemoryFileUploadRepository {
-    fn find_by_id(&self, file_upload_id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError> {
-        let items = self.file_uploads.lock().unwrap();
-        Ok(items.get(&file_upload_id).cloned())
-    }
-
-    fn find_expirations(
-        &self,
-        ids: &[Uuid],
-    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError> {
-        let items = self.file_uploads.lock().unwrap();
-        let expirations = ids.iter()
-            .filter_map(|id| items.get(id).map(|file| (*id, file.expires_at)))
-            .collect();
-        Ok(expirations)
-    }
-
-    fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {
-        let items = self.file_uploads.lock().unwrap();
-        let now = chrono::Utc::now().naive_utc();
-        let expired = items.values()
-            .filter(|f| f.expires_at.is_some() && f.expires_at.unwrap() < now)
-            .cloned()
-            .collect();
-        Ok(expired)
-    }
-
-    fn delete(&self, file_upload_id: &Uuid) -> Result<(), FileUploadRepositoryError> {
-        let mut items = self.file_uploads.lock().unwrap();
-        items.remove(&file_upload_id);
-        Ok(())
-    }
-
-    fn save(&self, file_upload: &FileUpload) -> Result<(), FileUploadRepositoryError> {
-        let mut items = self.file_uploads.lock().unwrap();
-        items.insert(file_upload.id, file_upload.clone());
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct PostgresFileUploadRepository<C>
-where
-    C: Cache + Clone
-{
-    db_pool: DbPool,
-    cache: C
-}
-
-impl<C> PostgresFileUploadRepository<C>
-where
-    C: Cache + Clone
-{
-    pub fn new(db_pool: DbPool, cache: C) -> Self {
-        Self { db_pool, cache }
-    }
-}
-
-impl PostgresFileUploadRepository<MokaCache> {
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(get_database_connection(settings), MokaCache::current())
-    }
-}
-
-impl<C> FileUploadRepository for PostgresFileUploadRepository<C>
-where
-    C: Cache + Clone
-{
-    fn find_by_id(&self, file_upload_id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError> {
+        file_upload_id: &Uuid,
+    ) -> Result<Option<FileUpload>, FileUploadRepositoryError> {
         let trace_time = ElapsedTimeTracing::new("postgres_find_file_by_id");
-        let cache_key = format!("mikupush:postgres:file_upload_id:{}", file_upload_id);
-        let cached: Option<FileUpload> = self.cache.get(cache_key.as_str());
-        if let Some(cached) = cached {
-            trace_time.trace();
-            return Ok(Some(cached));
-        }
-
         let mut connection = self.db_pool.get()?;
         let record: Option<FileUploadModel> = file_uploads::table
             .find(file_upload_id)
             .first(&mut connection)
             .optional()?;
 
-        let mapped = record.map(FileUpload::from);
-        if let Some(item) = &mapped {
-            self.cache.set(cache_key.as_str(), item, Some(Duration::from_secs(15)));
-        }
-
         trace_time.trace();
-        Ok(mapped)
+        Ok(record.map(FileUpload::from))
     }
+}
 
+impl FileUploadExpirationReader for PostgresFileUploadRepository {
     fn find_expirations(
         &self,
         ids: &[Uuid],
@@ -172,26 +89,30 @@ where
             .load::<(Uuid, Option<NaiveDateTime>)>(&mut connection)?;
         Ok(records.into_iter().collect())
     }
+}
 
+impl ExpiredFileUploadReader for PostgresFileUploadRepository {
     fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {
         let trace_time = ElapsedTimeTracing::new("postgres_find_expired_files");
         let mut connection = self.db_pool.get()?;
         let now = chrono::Utc::now().naive_utc();
-        
+
         let records: Vec<FileUploadModel> = file_uploads::table
             .filter(file_uploads::expires_at.lt(now))
+            .order((file_uploads::expires_at.asc(), file_uploads::id.asc()))
             .load(&mut connection)?;
 
         let mapped = records.into_iter().map(FileUpload::from).collect();
         trace_time.trace();
         Ok(mapped)
     }
+}
 
+impl FileUploadWriteRepository for PostgresFileUploadRepository {
     fn delete(&self, file_upload_id: &Uuid) -> Result<(), FileUploadRepositoryError> {
         let trace_time = ElapsedTimeTracing::new("postgres_delete_file_by_id");
         let mut connection = self.db_pool.get()?;
-        diesel::delete(file_uploads::table.find(file_upload_id))
-            .execute(&mut connection)?;
+        diesel::delete(file_uploads::table.find(file_upload_id)).execute(&mut connection)?;
 
         trace_time.trace();
         Ok(())
@@ -209,28 +130,61 @@ where
             .set(&model)
             .execute(&mut connection)?;
 
-        let cache_key = format!("mikupush:postgres:file_upload_id:{}", file_upload.id);
-        self.cache.set(cache_key.as_str(), file_upload, Some(Duration::from_secs(15)));
-
         trace_time.trace();
         Ok(())
     }
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use crate::database::setup_database_connection;
     use chrono::Utc;
     use serial_test::serial;
-    use crate::cache::NoOpCache;
-    use crate::file::FileUploadModel;
+
+    #[test]
+    #[serial]
+    fn postgres_find_expired_returns_only_expired_uploads_in_expiration_order() {
+        let pool = setup_database_connection(&Settings::load(None));
+        let repository = PostgresFileUploadRepository::new(pool);
+        let uploads = uploads_with_different_expirations();
+        let [newest, _, oldest, _] = &uploads;
+        let expected = vec![oldest.id, newest.id];
+        for upload in &uploads {
+            repository.save(upload).unwrap();
+        }
+
+        let expired_ids: Vec<_> = repository
+            .find_expired()
+            .unwrap()
+            .into_iter()
+            .filter(|file| uploads.iter().any(|upload| upload.id == file.id))
+            .map(|file| file.id)
+            .collect();
+
+        for upload in &uploads {
+            repository.delete(&upload.id).unwrap();
+        }
+        assert_eq!(expired_ids, expected);
+    }
+
+    fn uploads_with_different_expirations() -> [FileUpload; 4] {
+        let now = Utc::now().naive_utc();
+        let mut oldest: FileUpload = create_file_upload().into();
+        oldest.expires_at = Some(now - chrono::Duration::days(2));
+        let mut newest: FileUpload = create_file_upload().into();
+        newest.expires_at = Some(now - chrono::Duration::days(1));
+        let mut active: FileUpload = create_file_upload().into();
+        active.expires_at = Some(now + chrono::Duration::days(1));
+        let permanent: FileUpload = create_file_upload().into();
+        [newest, active, oldest, permanent]
+    }
 
     #[test]
     #[serial]
     fn test_find_by_id() {
         let pool = setup_database_connection(&Settings::load(None));
-        let repository = PostgresFileUploadRepository::with_pool(pool.clone());
+        let repository = PostgresFileUploadRepository::new(pool.clone());
         let file_upload = insert_file_upload(&pool);
 
         let stored = repository.find_by_id(&file_upload.id).unwrap();
@@ -246,7 +200,7 @@ pub mod tests {
     #[serial]
     fn test_find_by_id_not_found() {
         let pool = setup_database_connection(&Settings::load(None));
-        let repository = PostgresFileUploadRepository::with_pool(pool.clone());
+        let repository = PostgresFileUploadRepository::new(pool.clone());
 
         let result = repository.find_by_id(&Uuid::new_v4()).unwrap();
 
@@ -257,47 +211,62 @@ pub mod tests {
     #[serial]
     fn test_delete_file_upload() {
         let pool = setup_database_connection(&Settings::load(None));
-        let repository = PostgresFileUploadRepository::with_pool(pool.clone());
+        let repository = PostgresFileUploadRepository::new(pool.clone());
         let file_upload = insert_file_upload(&pool);
 
         repository.delete(&file_upload.id).unwrap();
 
         let stored = find_file_upload(&pool, file_upload.id);
-        assert!(stored.is_none(), "file upload should be removed from database");
+        assert!(
+            stored.is_none(),
+            "file upload should be removed from database"
+        );
     }
 
     #[test]
     #[serial]
     fn test_save_insert_file_upload() {
         let pool = setup_database_connection(&Settings::load(None));
-        let repository = PostgresFileUploadRepository::with_pool(pool.clone());
+        let repository = PostgresFileUploadRepository::new(pool.clone());
         let file_upload: FileUpload = create_file_upload().into();
 
         repository.save(&file_upload.clone()).unwrap();
 
         let stored = find_file_upload(&pool, file_upload.id);
         assert!(stored.is_some(), "file upload should be saved to database");
-        assert_eq!(file_upload, stored.unwrap().into(), "saved file upload should be equals to expected");
+        assert_eq!(
+            file_upload,
+            stored.unwrap().into(),
+            "saved file upload should be equals to expected"
+        );
     }
 
     #[test]
     #[serial]
     fn test_save_update_file_upload() {
         let pool = setup_database_connection(&Settings::load(None));
-        let repository = PostgresFileUploadRepository::with_pool(pool.clone());
+        let repository = PostgresFileUploadRepository::new(pool.clone());
         let mut file_upload: FileUpload = create_file_upload().into();
 
         repository.save(&file_upload.clone()).unwrap();
 
         let stored = find_file_upload(&pool, file_upload.id);
         assert!(stored.is_some(), "file upload should be saved to database");
-        assert_eq!(file_upload, stored.unwrap().into(), "saved file upload should be equals to expected");
+        assert_eq!(
+            file_upload,
+            stored.unwrap().into(),
+            "saved file upload should be equals to expected"
+        );
 
         file_upload.name = "new_name.jpg".to_string();
         repository.save(&file_upload.clone()).unwrap();
 
         let stored = find_file_upload(&pool, file_upload.id);
-        assert_eq!(file_upload, stored.unwrap().into(), "saved file upload should be equals to expected");
+        assert_eq!(
+            file_upload,
+            stored.unwrap().into(),
+            "saved file upload should be equals to expected"
+        );
     }
 
     fn create_file_upload() -> FileUploadModel {
@@ -308,7 +277,7 @@ pub mod tests {
             size: 1024,
             uploaded_at: Utc::now().naive_utc(),
             chunked: false,
-            expires_at: None
+            expires_at: None,
         }
     }
 
@@ -327,21 +296,10 @@ pub mod tests {
     fn find_file_upload(pool: &DbPool, id: Uuid) -> Option<FileUploadModel> {
         let mut connection = pool.get().unwrap();
 
-        file_uploads::table.find(id)
+        file_uploads::table
+            .find(id)
             .first(&mut connection)
             .optional()
             .unwrap()
-    }
-
-    impl PostgresFileUploadRepository<NoOpCache> {
-        pub fn with_pool(pool: DbPool) -> Self {
-            Self::new(pool.clone(), NoOpCache)
-        }
-    }
-
-    impl PostgresFileUploadRepository<MokaCache> {
-        pub fn for_integration(pool: &DbPool) -> Self {
-            Self::new(pool.clone(), MokaCache::initialize())
-        }
     }
 }

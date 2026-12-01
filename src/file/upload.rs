@@ -16,7 +16,10 @@
 
 use crate::config::Settings;
 use crate::file::error::Error;
-use crate::file::{FilePart, FileUploadRepository, FileUploadRepositoryError, PostgresFileUploadRepository};
+use crate::file::{
+    FilePart, FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository,
+    CachedPostgresFileUploadRepository,
+};
 use crate::file::chunk_size::{ChunkedUploadSizeAccumulator, InMemoryChunkedUploadSizeAccumulator};
 use crate::storage::{
     FileSystemObjectStorageRemover,
@@ -36,7 +39,7 @@ use uuid::Uuid;
 use chrono::NaiveDateTime;
 use diesel::{AsChangeset, Insertable, Queryable};
 use serde::{Deserialize, Serialize};
-use crate::cache::MokaCache;
+
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct FileUpload {
@@ -133,7 +136,7 @@ impl From<FileUpload> for FileUploadModel {
 #[derive(Debug, Clone)]
 pub struct FileUploader<FR, OSW, CSA>
 where
-    FR: FileUploadRepository + Clone + Send + 'static,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone + Send + 'static,
     OSW: ObjectStorageWriter + Clone + Send + 'static,
     CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static
 {
@@ -146,7 +149,7 @@ where
 
 impl<FR, OSW, CSA> FileUploader<FR, OSW, CSA>
 where
-    FR: FileUploadRepository + Clone + Send + 'static,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone + Send + 'static,
     OSW: ObjectStorageWriter + Clone + Send + 'static,
     CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static
 {
@@ -246,13 +249,13 @@ where
 }
 
 impl FileUploader<
-    PostgresFileUploadRepository<MokaCache>,
+    CachedPostgresFileUploadRepository,
     FileSystemObjectStorageWriter,
     InMemoryChunkedUploadSizeAccumulator
 > {
     pub fn get_with_settings(settings: &Settings) -> Self {
         Self::new(
-            PostgresFileUploadRepository::get_with_settings(settings),
+            CachedPostgresFileUploadRepository::get_with_settings(settings),
             FileSystemObjectStorageWriter::new(),
             settings,
             FileSizeLimiter::new(settings),
@@ -335,8 +338,7 @@ impl From<r2d2::Error> for FileUploadError {
 impl From<FileUploadRepositoryError> for FileUploadError {
     fn from(value: FileUploadRepositoryError) -> Self {
         match value {
-            FileUploadRepositoryError::Db(err) => err.into(),
-            FileUploadRepositoryError::Pool(err) => err.into(),
+            FileUploadRepositoryError::IO(message) => Self::DB { message },
         }
     }
 }
@@ -370,7 +372,7 @@ pub mod file_upload_codes {
 pub mod tests {
     use crate::config::Settings;
     use crate::file::upload::FileUpload;
-    use crate::file::{InMemoryFileUploadRepository, PostgresFileUploadRepository};
+    use crate::file::{InMemoryFileUploadRepository, CachedPostgresFileUploadRepository};
     use crate::file::chunk_size::InMemoryChunkedUploadSizeAccumulator;
     use crate::storage::{FakeObjectStorageWriter, FileSystemObjectStorageWriter};
     use crate::file::{FileSizeLimiter, FileUploadError, FileUploader};
@@ -379,7 +381,7 @@ pub mod tests {
     use r2d2::Pool;
     use tokio_util::io::StreamReader;
     use uuid::Uuid;
-    use crate::cache::MokaCache;
+
     use crate::database::DbPool;
 
     #[actix_web::test]
@@ -531,13 +533,13 @@ pub mod tests {
     }
 
     impl FileUploader<
-        PostgresFileUploadRepository<MokaCache>,
+        CachedPostgresFileUploadRepository,
         FileSystemObjectStorageWriter,
         InMemoryChunkedUploadSizeAccumulator
     > {
         pub fn for_integration(settings: &Settings, pool: &DbPool) -> Self {
             Self::new(
-                PostgresFileUploadRepository::for_integration(pool),
+                CachedPostgresFileUploadRepository::for_integration(pool),
                 FileSystemObjectStorageWriter::new(),
                 settings,
                 FileSizeLimiter::new(settings),

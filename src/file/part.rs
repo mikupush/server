@@ -1,30 +1,37 @@
 // Miku Push! Server is the backend behind Miku Push!
 // Copyright (C) 2025  Miku Push! Team
-// 
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing::{debug, warn, info};
+use std::sync::{Arc, Mutex, OnceLock};
+use tracing::warn;
 use uuid::Uuid;
-use crate::cache::MokaCache;
+
 use crate::config::Settings;
-use crate::file::{FileUploadRepository, FileUploadRepositoryError, PostgresFileUploadRepository};
 use crate::file::lock::{ChunkedReaderLocker, InMemoryChunkedReaderLocker};
-use crate::storage::{FileSystemObjectStorageAppender, FileSystemObjectStorageReader, FileSystemObjectStorageRemover, ObjectStorageAppendError, ObjectStorageAppender, ObjectStorageReader, ObjectStorageRemoveError, ObjectStorageRemover};
+use crate::file::{
+    CachedPostgresFileUploadRepository, FileUploadReadRepository, FileUploadRepositoryError,
+    FileUploadWriteRepository,
+};
+use crate::storage::{
+    FileSystemObjectStorageAppender, FileSystemObjectStorageReader, FileSystemObjectStorageRemover,
+    ObjectStorageAppendError, ObjectStorageAppender, ObjectStorageReader, ObjectStorageRemoveError,
+    ObjectStorageRemover,
+};
 
 pub struct FilePart;
 
@@ -43,7 +50,8 @@ impl FileSystemPendingFilePartsFinder {
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
-            let index = name.to_str()
+            let index = name
+                .to_str()
                 .and_then(|name| name.strip_suffix(".part"))
                 .and_then(|index| index.parse::<usize>().ok());
 
@@ -65,7 +73,7 @@ pub trait PartCleanupDispatcher {
 #[derive(Clone)]
 pub struct FileAssembler<FR, OBR, OBA, PCJ>
 where
-    FR: FileUploadRepository + Clone,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
     OBR: ObjectStorageReader + Clone,
     OBA: ObjectStorageAppender + Clone,
     PCJ: PartCleanupDispatcher + Clone,
@@ -79,13 +87,25 @@ where
 
 impl<FR, OBR, OBA, PCJ> FileAssembler<FR, OBR, OBA, PCJ>
 where
-    FR: FileUploadRepository + Clone,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
     OBR: ObjectStorageReader + Clone,
     OBA: ObjectStorageAppender + Clone,
     PCJ: PartCleanupDispatcher + Clone,
 {
-    pub fn new(settings: &Settings, repository: FR, reader: OBR, appender: OBA, cleanup_job: PCJ) -> Self {
-        Self { settings: settings.clone(), repository, reader, appender, cleanup: cleanup_job }
+    pub fn new(
+        settings: &Settings,
+        repository: FR,
+        reader: OBR,
+        appender: OBA,
+        cleanup_job: PCJ,
+    ) -> Self {
+        Self {
+            settings: settings.clone(),
+            repository,
+            reader,
+            appender,
+            cleanup: cleanup_job,
+        }
     }
 
     pub fn assemble(&self, id: &Uuid) -> Result<(), FileAssembleError> {
@@ -99,7 +119,8 @@ where
         }
 
         let directory = file_upload.content_directory(&self.settings)?;
-        let assembled_name = Path::new(&directory).join(&file_upload.name)
+        let assembled_name = Path::new(&directory)
+            .join(&file_upload.name)
             .to_string_lossy()
             .to_string();
 
@@ -107,7 +128,8 @@ where
 
         for part in 0..parts {
             let name = FilePart::name(part);
-            let location = Path::new(&directory).join(name)
+            let location = Path::new(&directory)
+                .join(name)
                 .to_string_lossy()
                 .to_string();
 
@@ -126,19 +148,21 @@ where
     }
 }
 
-impl FileAssembler<
-    PostgresFileUploadRepository<MokaCache>,
-    FileSystemObjectStorageReader,
-    FileSystemObjectStorageAppender,
-    FileSystemPartCleanupQueue
-> {
+impl
+    FileAssembler<
+        CachedPostgresFileUploadRepository,
+        FileSystemObjectStorageReader,
+        FileSystemObjectStorageAppender,
+        FileSystemPartCleanupQueue,
+    >
+{
     pub fn get_with_settings(settings: &Settings) -> Self {
         Self {
             settings: settings.clone(),
-            repository: PostgresFileUploadRepository::get_with_settings(&settings),
+            repository: CachedPostgresFileUploadRepository::get_with_settings(&settings),
             reader: FileSystemObjectStorageReader::new(),
             appender: FileSystemObjectStorageAppender::new(),
-            cleanup: FileSystemPartCleanupQueue::get_instance().clone()
+            cleanup: FileSystemPartCleanupQueue::get_instance().clone(),
         }
     }
 }
@@ -153,8 +177,7 @@ pub enum FileAssembleError {
 impl From<FileUploadRepositoryError> for FileAssembleError {
     fn from(value: FileUploadRepositoryError) -> Self {
         match value {
-            FileUploadRepositoryError::Pool(err) => Self::IO(err.to_string()),
-            FileUploadRepositoryError::Db(err) => Self::IO(err.to_string()),
+            FileUploadRepositoryError::IO(message) => Self::IO(message),
         }
     }
 }
@@ -187,7 +210,7 @@ impl Display for FileAssembleError {
 pub struct AssembledFilePartsCleaner<OBR, FR>
 where
     OBR: ObjectStorageRemover + Clone,
-    FR: FileUploadRepository + Clone,
+    FR: FileUploadReadRepository + Clone,
 {
     remover: OBR,
     repository: FR,
@@ -197,20 +220,20 @@ where
 impl<OBR, FR> AssembledFilePartsCleaner<OBR, FR>
 where
     OBR: ObjectStorageRemover + Clone,
-    FR: FileUploadRepository + Clone,
+    FR: FileUploadReadRepository + Clone,
 {
     pub fn new(remover: OBR, repository: FR, settings: &Settings) -> Self {
         Self {
             remover,
             repository,
-            settings: settings.clone()
+            settings: settings.clone(),
         }
     }
 
     pub fn clean(&self, id: &Uuid) -> Result<(), PartCleanupError> {
         let file = match self.repository.find_by_id(id)? {
             Some(file) => file,
-            None => return Err(PartCleanupError::NotFound(id.clone()))
+            None => return Err(PartCleanupError::NotFound(id.clone())),
         };
 
         let content_path = file.content_directory(&self.settings)?;
@@ -230,17 +253,15 @@ where
     }
 }
 
-type FileSystemAssembledFilePartsCleaner = AssembledFilePartsCleaner<
-    FileSystemObjectStorageRemover,
-    PostgresFileUploadRepository<MokaCache>
->;
+type FileSystemAssembledFilePartsCleaner =
+    AssembledFilePartsCleaner<FileSystemObjectStorageRemover, CachedPostgresFileUploadRepository>;
 
 impl FileSystemAssembledFilePartsCleaner {
     fn get_with_settings(settings: &Settings) -> Self {
         Self::new(
             FileSystemObjectStorageRemover::new(),
-            PostgresFileUploadRepository::get_with_settings(&settings),
-            settings
+            CachedPostgresFileUploadRepository::get_with_settings(&settings),
+            settings,
         )
     }
 }
@@ -255,8 +276,7 @@ pub enum PartCleanupError {
 impl From<FileUploadRepositoryError> for PartCleanupError {
     fn from(value: FileUploadRepositoryError) -> Self {
         match value {
-            FileUploadRepositoryError::Pool(err) => Self::IO(err.to_string()),
-            FileUploadRepositoryError::Db(err) => Self::IO(err.to_string()),
+            FileUploadRepositoryError::IO(message) => Self::IO(message),
         }
     }
 }
@@ -302,7 +322,8 @@ impl PartCleanupDelivery {
     }
 }
 
-static FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE: OnceLock<FileSystemPartCleanupQueue> = OnceLock::new();
+static FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE: OnceLock<FileSystemPartCleanupQueue> =
+    OnceLock::new();
 
 #[derive(Clone)]
 pub struct FileSystemPartCleanupQueue {
@@ -329,14 +350,21 @@ impl FileSystemPartCleanupQueue {
         let cleanup_directory = directory.clone();
         std::thread::spawn(move || Self::remove_completed(&cleanup_directory, actions));
 
-        Self { sender, receiver: Arc::new(Mutex::new(receiver)), files, directory }
+        Self {
+            sender,
+            receiver: Arc::new(Mutex::new(receiver)),
+            files,
+            directory,
+        }
     }
 
     pub fn initialize_with_settings(settings: &Settings) -> Self {
-        FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE.get_or_init(|| {
-            let path = Path::new(&settings.server.state_directory);
-            Self::new(&path.join("part_cleanup_queue"))
-        }).clone()
+        FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE
+            .get_or_init(|| {
+                let path = Path::new(&settings.server.state_directory);
+                Self::new(&path.join("part_cleanup_queue"))
+            })
+            .clone()
     }
 
     /// Get the queue current instance, it must be initialized, if not it panic
@@ -344,11 +372,18 @@ impl FileSystemPartCleanupQueue {
         FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE.get().unwrap()
     }
 
-    fn restore_pending(directory: &Path, sender: &std::sync::mpsc::Sender<Uuid>) -> Result<(), String> {
+    fn restore_pending(
+        directory: &Path,
+        sender: &std::sync::mpsc::Sender<Uuid>,
+    ) -> Result<(), String> {
         for entry in std::fs::read_dir(directory).map_err(|err| err.to_string())? {
             let entry = entry.map_err(|err| err.to_string())?;
 
-            if let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) {
+            if let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::parse_str(name).ok())
+            {
                 sender.send(id).map_err(|err| err.to_string())?;
             }
         }
@@ -379,12 +414,17 @@ impl PartCleanupQueue for FileSystemPartCleanupQueue {
     }
 
     fn poll(&self) -> Result<PartCleanupDelivery, String> {
-        let id = self.receiver.lock()
+        let id = self
+            .receiver
+            .lock()
             .map_err(|err| err.to_string())?
             .recv()
             .map_err(|err| err.to_string())?;
 
-        Ok(PartCleanupDelivery { id, files: self.files.clone() })
+        Ok(PartCleanupDelivery {
+            id,
+            files: self.files.clone(),
+        })
     }
 }
 
@@ -392,7 +432,7 @@ impl PartCleanupQueue for FileSystemPartCleanupQueue {
 pub struct PartCleanupWorker<OBR, FR, L, Q>
 where
     OBR: ObjectStorageRemover + Clone,
-    FR: FileUploadRepository + Clone,
+    FR: FileUploadReadRepository + Clone,
     L: ChunkedReaderLocker + Clone,
     Q: PartCleanupQueue,
 {
@@ -405,12 +445,17 @@ where
 impl<OBR, FR, L, Q> PartCleanupWorker<OBR, FR, L, Q>
 where
     OBR: ObjectStorageRemover + Clone + Send + 'static,
-    FR: FileUploadRepository + Clone + Send + 'static,
+    FR: FileUploadReadRepository + Clone + Send + 'static,
     L: ChunkedReaderLocker + Clone + Send + 'static,
     Q: PartCleanupQueue + Send + 'static,
 {
     pub fn new(cleaner: AssembledFilePartsCleaner<OBR, FR>, locker: L, queue: Q) -> Self {
-        Self { queue, cleaner, locker, started: Arc::new(AtomicBool::new(false)) }
+        Self {
+            queue,
+            cleaner,
+            locker,
+            started: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn try_next(&self) -> Result<(), String> {
@@ -442,14 +487,20 @@ where
     }
 
     pub fn start(&self) {
-        if self.started.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return;
         }
 
         let this = self.clone();
-        std::thread::spawn(move || loop {
-            if let Err(err) = this.try_next() {
-                warn!(error = ?err, "failed executing cleanup job");
+        std::thread::spawn(move || {
+            loop {
+                if let Err(err) = this.try_next() {
+                    warn!(error = ?err, "failed executing cleanup job");
+                }
             }
         });
     }
@@ -463,9 +514,9 @@ impl PartCleanupDispatcher for FileSystemPartCleanupQueue {
 
 pub type FileSystemPartCleanupWorker = PartCleanupWorker<
     FileSystemObjectStorageRemover,
-    PostgresFileUploadRepository<MokaCache>,
+    CachedPostgresFileUploadRepository,
     InMemoryChunkedReaderLocker,
-    FileSystemPartCleanupQueue
+    FileSystemPartCleanupQueue,
 >;
 
 impl FileSystemPartCleanupWorker {
@@ -474,7 +525,7 @@ impl FileSystemPartCleanupWorker {
         let instance = Self::new(
             FileSystemAssembledFilePartsCleaner::get_with_settings(&settings),
             InMemoryChunkedReaderLocker::get_instance(),
-            FileSystemPartCleanupQueue::initialize_with_settings(&settings)
+            FileSystemPartCleanupQueue::initialize_with_settings(&settings),
         );
 
         instance.start();
@@ -509,13 +560,24 @@ mod cleanup_tests {
         std::fs::write(directory.join("content.bin"), b"abcdef").unwrap();
         std::fs::write(directory.join("notes.part"), b"notes").unwrap();
         let repository = InMemoryFileUploadRepository::new(HashMap::from([(id, upload)]));
-        let cleaner = AssembledFilePartsCleaner::new(FileSystemObjectStorageRemover::new(), repository, &settings);
+        let cleaner = AssembledFilePartsCleaner::new(
+            FileSystemObjectStorageRemover::new(),
+            repository,
+            &settings,
+        );
 
         cleaner.clean(&id).unwrap();
         cleaner.clean(&id).unwrap();
 
-        assert!(FileSystemPendingFilePartsFinder::find(&directory).unwrap().is_empty());
-        assert_eq!(std::fs::read(directory.join("content.bin")).unwrap(), b"abcdef");
+        assert!(
+            FileSystemPendingFilePartsFinder::find(&directory)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            std::fs::read(directory.join("content.bin")).unwrap(),
+            b"abcdef"
+        );
         assert!(directory.join("notes.part").exists());
         std::fs::remove_dir_all(root).unwrap();
     }

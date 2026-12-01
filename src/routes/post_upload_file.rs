@@ -16,7 +16,7 @@
 
 use crate::config::Settings;
 use crate::routes::error::helper;
-use crate::file::{FileAssembler, PostgresFileUploadRepository};
+use crate::file::FileAssembler;
 use crate::routes::error::ErrorResponse;
 use crate::file::{FileUploadError, FileUploader};
 use actix_web::web::Payload;

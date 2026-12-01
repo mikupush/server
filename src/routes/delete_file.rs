@@ -16,7 +16,6 @@
 
 use crate::config::Settings;
 use crate::file::error::FileDeleteError;
-use crate::file::PostgresFileUploadRepository;
 use crate::routes::ErrorResponse;
 use crate::file::FileDeleter;
 use actix_web::error::Result;
@@ -69,7 +68,7 @@ mod tests {
     use crate::file::error::file_delete_codes;
     use crate::file::FileUploadModel;
     use crate::routes::utils::tests::create_test_file_upload;
-    use crate::routes::{delete_file, ErrorResponse};
+    use crate::routes::{delete_file, get_file_info, ErrorResponse};
     use crate::schema::file_uploads;
     use actix_web::http::{Method, StatusCode};
     use actix_web::{test, web, App};
@@ -86,6 +85,7 @@ mod tests {
             App::new()
                 .app_data(web::Data::new(settings.clone()))
                 .service(delete_file)
+                .service(get_file_info)
         ).await;
 
         let (path, file_upload) = create_test_file_upload(&settings, pool.clone());
@@ -98,6 +98,14 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!path.exists(), "file should be deleted");
         assert_file_upload_deleted_in_database(file_upload.id, pool.clone());
+
+        let request = test::TestRequest::get()
+            .uri(&format!("/api/file/{}", file_upload.id))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let error: ErrorResponse = test::read_body_json(response).await;
+        assert_eq!(error.code, crate::file::error::file_info_codes::NOT_EXISTS_CODE);
     }
 
     #[actix_web::test]

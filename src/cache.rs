@@ -27,6 +27,7 @@ pub trait Cache {
     fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T>;
     /// Cache a value, ttl is in seconds
     fn set<T: Serialize>(&self, key: &str, value: T, ttl: Option<Duration>);
+    fn invalidate(&self, key: &str);
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +41,8 @@ impl Cache for NoOpCache {
     fn set<T: Serialize>(&self, key: &str, value: T, ttl: Option<Duration>) {
         // do nothing
     }
+
+    fn invalidate(&self, _key: &str) {}
 }
 
 static CACHE_INSTANCE: LazyLock<MokaCache> = LazyLock::new(|| MokaCache::initialize());
@@ -139,6 +142,13 @@ impl Cache for MokaCache {
             let mut short_lived_keys_guard = short_lived_keys_guard.unwrap();
             let _ = short_lived_keys_guard.insert(key, expires_at_ms);
         }
+    }
+
+    fn invalidate(&self, key: &str) {
+        if let Ok(mut short_lived_keys) = self.short_lived_keys.lock() {
+            short_lived_keys.remove(key);
+        }
+        self.cache.invalidate(key);
     }
 }
 

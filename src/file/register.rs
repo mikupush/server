@@ -1,33 +1,35 @@
 // Miku Push! Server is the backend behind Miku Push!
 // Copyright (C) 2025  Miku Push! Team
-// 
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::Settings;
 use crate::file::upload::FileUpload;
-use crate::file::{FileUploadRepository, PostgresFileUploadRepository};
-use crate::routes::FileCreate;
+use crate::file::{
+    CachedPostgresFileUploadRepository, FileUploadReadRepository, FileUploadWriteRepository,
+};
 use crate::file::{FileSizeLimiter, FileUploadError};
+use crate::routes::FileCreate;
 use chrono::Duration;
-use crate::cache::MokaCache;
+
 use crate::clock::{Clock, SystemClock};
 
 #[derive(Debug, Clone)]
 pub struct FileRegister<FR, C>
 where
-    FR: FileUploadRepository + Clone,
-    C: Clock + Clone
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
+    C: Clock + Clone,
 {
     repository: FR,
     limiter: FileSizeLimiter,
@@ -37,22 +39,27 @@ where
 
 impl<FR, C> FileRegister<FR, C>
 where
-    FR: FileUploadRepository + Clone,
-    C: Clock + Clone
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
+    C: Clock + Clone,
 {
     pub fn new(repository: FR, limiter: FileSizeLimiter, settings: &Settings, clock: C) -> Self {
-        Self { repository, limiter, settings: settings.clone(), clock }
+        Self {
+            repository,
+            limiter,
+            settings: settings.clone(),
+            clock,
+        }
     }
 
     pub fn register_file(&self, file_create: FileCreate) -> Result<FileUpload, FileUploadError> {
         if self.limiter.check_file_size(file_create.size as u64) == false {
-            return Err(FileUploadError::MaxFileSizeExceeded)
+            return Err(FileUploadError::MaxFileSizeExceeded);
         }
 
         let now = self.clock.now();
         let expires_at = match self.settings.upload.expires_in_seconds {
             Some(expires_in) => now.checked_add_signed(Duration::seconds(expires_in as i64)),
-            None => None
+            None => None,
         };
 
         let file_upload = FileUpload {
@@ -62,13 +69,13 @@ where
             size: file_create.size,
             uploaded_at: now,
             chunked: false,
-            expires_at
+            expires_at,
         };
 
         let existing = self.repository.find_by_id(&file_create.id)?;
 
         if existing.is_some() {
-            return Err(FileUploadError::Exists)
+            return Err(FileUploadError::Exists);
         }
 
         self.repository.save(&file_upload.clone())?;
@@ -77,10 +84,10 @@ where
     }
 }
 
-impl FileRegister<PostgresFileUploadRepository<MokaCache>, SystemClock> {
+impl FileRegister<CachedPostgresFileUploadRepository, SystemClock> {
     pub fn get_with_settings(settings: &Settings) -> Self {
         Self::new(
-            PostgresFileUploadRepository::get_with_settings(&settings),
+            CachedPostgresFileUploadRepository::get_with_settings(&settings),
             FileSizeLimiter::new(settings),
             settings,
             SystemClock,
@@ -91,14 +98,13 @@ impl FileRegister<PostgresFileUploadRepository<MokaCache>, SystemClock> {
 #[cfg(test)]
 pub mod tests {
     use crate::file::upload::FileUpload;
-    use crate::file::{InMemoryFileUploadRepository, PostgresFileUploadRepository};
-    use crate::routes::FileCreate;
+    use crate::file::{CachedPostgresFileUploadRepository, InMemoryFileUploadRepository};
     use crate::file::{FileRegister, FileSizeLimiter, FileUploadError};
-    use std::collections::HashMap;
+    use crate::routes::FileCreate;
     use chrono::{Duration, NaiveDateTime};
-    use r2d2::Pool;
+    use std::collections::HashMap;
     use uuid::Uuid;
-    use crate::cache::MokaCache;
+
     use crate::clock::{FakeClock, SystemClock};
     use crate::config::Settings;
     use crate::database::DbPool;
@@ -111,7 +117,7 @@ pub mod tests {
             id,
             name: String::from("test.txt"),
             mime_type: String::from("text/plain"),
-            size: 100
+            size: 100,
         };
 
         let file_create_clone = file_create.clone();
@@ -122,7 +128,7 @@ pub mod tests {
             size: file_create_clone.size,
             uploaded_at: test_date_time(),
             chunked: false,
-            expires_at: None
+            expires_at: None,
         };
 
         let result = register.register_file(file_create);
@@ -138,7 +144,7 @@ pub mod tests {
             id,
             name: String::from("test.txt"),
             mime_type: String::from("text/plain"),
-            size: 100
+            size: 100,
         };
 
         let result = register.register_file(file_create);
@@ -154,7 +160,7 @@ pub mod tests {
             id,
             name: String::from("test.txt"),
             mime_type: String::from("text/plain"),
-            size: 300
+            size: 300,
         };
 
         let result = register.register_file(file_create);
@@ -170,7 +176,7 @@ pub mod tests {
             id,
             name: String::from("test.txt"),
             mime_type: String::from("text/plain"),
-            size: 100
+            size: 100,
         };
 
         let file_create_clone = file_create.clone();
@@ -181,7 +187,7 @@ pub mod tests {
             size: file_create_clone.size,
             uploaded_at: test_date_time(),
             chunked: false,
-            expires_at: test_date_time().checked_add_signed(Duration::seconds(86400))
+            expires_at: test_date_time().checked_add_signed(Duration::seconds(86400)),
         };
 
         let result = register.register_file(file_create);
@@ -195,7 +201,7 @@ pub mod tests {
                 Self::create_repository(),
                 FileSizeLimiter::create(),
                 &Settings::default(),
-                FakeClock(test_date_time())
+                FakeClock(test_date_time()),
             )
         }
 
@@ -204,7 +210,7 @@ pub mod tests {
                 Self::create_repository(),
                 FileSizeLimiter::create_limited(),
                 &Settings::default(),
-                FakeClock(test_date_time())
+                FakeClock(test_date_time()),
             )
         }
 
@@ -216,26 +222,26 @@ pub mod tests {
                 Self::create_repository(),
                 FileSizeLimiter::create_limited(),
                 &settings,
-                FakeClock(test_date_time())
+                FakeClock(test_date_time()),
             )
         }
 
         fn create_repository() -> InMemoryFileUploadRepository {
             let items: HashMap<Uuid, FileUpload> = HashMap::from([(
                 Uuid::parse_str("9317393a-c4ef-4b69-bfb9-060050f0879a").unwrap(),
-                FileUpload::create("9317393a-c4ef-4b69-bfb9-060050f0879a")
+                FileUpload::create("9317393a-c4ef-4b69-bfb9-060050f0879a"),
             )]);
             InMemoryFileUploadRepository::new(items)
         }
     }
 
-    impl FileRegister<PostgresFileUploadRepository<MokaCache>, SystemClock> {
+    impl FileRegister<CachedPostgresFileUploadRepository, SystemClock> {
         pub fn for_integration(settings: &Settings, pool: &DbPool) -> Self {
             Self::new(
-                PostgresFileUploadRepository::for_integration(pool),
+                CachedPostgresFileUploadRepository::for_integration(pool),
                 FileSizeLimiter::new(settings),
                 settings,
-                SystemClock
+                SystemClock,
             )
         }
     }
@@ -243,5 +249,4 @@ pub mod tests {
     fn test_date_time() -> NaiveDateTime {
         NaiveDateTime::from_timestamp(1676224000, 0)
     }
-
 }
