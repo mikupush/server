@@ -48,6 +48,10 @@ pub struct FileUpload {
 }
 
 impl FileUpload {
+    pub fn is_expired_at(&self, now: NaiveDateTime) -> bool {
+        self.expires_at.is_some_and(|expires_at| expires_at <= now)
+    }
+
     /// Resolve the directory for the file upload.
     fn directory(&self, settings: &Settings) -> Result<PathBuf, std::io::Error> {
         Ok(Self::directory_for_id(&self.id, settings))

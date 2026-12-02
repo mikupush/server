@@ -66,7 +66,13 @@ pub trait FileUploadExpirationReader {
     ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError>;
 }
 
-pub trait ExpiredFileUploadReader {
-    /// Returns expired uploads in ascending order of expiration time.
-    fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError>;
+pub trait ExpirationCleanupCandidateReader {
+    /// Iterates over cleanup candidates with an expiration date. An adapter may narrow the
+    /// candidates to those already due. Recoverable scan errors are emitted as individual items.
+    fn cleanup_candidates(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
+        FileUploadRepositoryError,
+    >;
 }

@@ -29,7 +29,7 @@ use crate::schema::file_uploads;
 use crate::tracing::ElapsedTimeTracing;
 
 use super::{
-    ExpiredFileUploadReader, FileUploadExpirationReader, FileUploadReadRepository,
+    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
     FileUploadRepositoryError, FileUploadWriteRepository,
 };
 
@@ -91,20 +91,26 @@ impl FileUploadExpirationReader for PostgresFileUploadRepository {
     }
 }
 
-impl ExpiredFileUploadReader for PostgresFileUploadRepository {
-    fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {
+impl ExpirationCleanupCandidateReader for PostgresFileUploadRepository {
+    fn cleanup_candidates(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
+        FileUploadRepositoryError,
+    > {
         let trace_time = ElapsedTimeTracing::new("postgres_find_expired_files");
         let mut connection = self.db_pool.get()?;
         let now = chrono::Utc::now().naive_utc();
 
         let records: Vec<FileUploadModel> = file_uploads::table
-            .filter(file_uploads::expires_at.lt(now))
+            .filter(file_uploads::expires_at.le(now))
             .order((file_uploads::expires_at.asc(), file_uploads::id.asc()))
             .load(&mut connection)?;
 
-        let mapped = records.into_iter().map(FileUpload::from).collect();
         trace_time.trace();
-        Ok(mapped)
+        Ok(records
+            .into_iter()
+            .map(|record| Ok(FileUpload::from(record))))
     }
 }
 
@@ -155,9 +161,9 @@ mod tests {
         }
 
         let expired_ids: Vec<_> = repository
-            .find_expired()
+            .cleanup_candidates()
             .unwrap()
-            .into_iter()
+            .map(Result::unwrap)
             .filter(|file| uploads.iter().any(|upload| upload.id == file.id))
             .map(|file| file.id)
             .collect();

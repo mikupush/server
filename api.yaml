@@ -145,7 +145,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         404:
-          description: File upload not exists
+          description: The registration is missing or has reached its expiration time (NotExists).
           content:
             application/json:
               schema:
@@ -327,7 +327,7 @@ paths:
         400:
           description: The file ID is invalid or the file was not uploaded in chunks
         404:
-          description: The registered file or requested part does not exist
+          description: The file registration is missing or has reached its expiration time.
         500:
           description: Unexpected error while locating the file or reading the requested part
   /api/file/{id}/upload/ack:
@@ -358,6 +358,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /u/{id}:
+    get:
+      summary: Open or download a shared file
+      description: Returns the download page or streams the file. A file becomes unavailable as soon as its expiration time is reached.
+      operationId: getDownload
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: raw
+          in: query
+          allowEmptyValue: true
+          description: Include this parameter to request the file contents directly.
+          schema:
+            type: string
+        - name: Range
+          in: header
+          description: Byte range for supported unchunked audio and video downloads.
+          schema:
+            type: string
+      responses:
+        200:
+          description: Download page or complete file contents.
+          content:
+            text/html:
+              schema:
+                type: string
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        206:
+          description: Requested bytes from the file.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        400:
+          description: The UUID or requested range is invalid.
+        404:
+          description: The registration is missing or has reached its expiration time. Responses may be localized HTML, JSON with code NotExists, or empty if the file became unavailable while opening the stream.
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        416:
+          description: The requested byte range cannot be served.
+        500:
+          description: Unexpected error while locating or reading the file.
   /api/info:
     get:
       summary: Get server information

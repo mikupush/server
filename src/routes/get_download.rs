@@ -166,6 +166,7 @@ impl Responder {
         let file_reader = FileReader::get_with_settings(&self.settings);
         let stream_wrapper = match file_reader.read(self.id).await {
             Ok(stream_wrapper) => stream_wrapper,
+            Err(FileReadError::NotExists { .. }) => return HttpResponse::NotFound().finish(),
             Err(err) => {
                 warn!("unable to respond with file contents: {}", err);
                 return HttpResponse::InternalServerError().finish();

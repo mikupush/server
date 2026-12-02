@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::file::FileUpload;
 
 use super::{
-    ExpiredFileUploadReader, FileUploadExpirationReader, FileUploadReadRepository,
+    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
     FileUploadRepositoryError, FileUploadWriteRepository,
 };
 
@@ -64,17 +64,22 @@ impl FileUploadExpirationReader for InMemoryFileUploadRepository {
     }
 }
 
-impl ExpiredFileUploadReader for InMemoryFileUploadRepository {
-    fn find_expired(&self) -> Result<Vec<FileUpload>, FileUploadRepositoryError> {
+impl ExpirationCleanupCandidateReader for InMemoryFileUploadRepository {
+    fn cleanup_candidates(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
+        FileUploadRepositoryError,
+    > {
         let items = self.file_uploads.lock().unwrap();
         let now = chrono::Utc::now().naive_utc();
         let mut expired: Vec<_> = items
             .values()
-            .filter(|file| file.expires_at.is_some_and(|expires_at| expires_at < now))
+            .filter(|file| file.is_expired_at(now))
             .cloned()
             .collect();
         expired.sort_by_key(|file| (file.expires_at, file.id));
-        Ok(expired)
+        Ok(expired.into_iter().map(Ok))
     }
 }
 
@@ -124,9 +129,9 @@ mod tests {
         ]));
 
         let expired_ids: Vec<_> = repository
-            .find_expired()
+            .cleanup_candidates()
             .unwrap()
-            .into_iter()
+            .map(Result::unwrap)
             .map(|file| file.id)
             .collect();
 

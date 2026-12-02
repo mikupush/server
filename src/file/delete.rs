@@ -17,7 +17,8 @@
 use crate::config::Settings;
 use crate::file::error::FileDeleteError;
 use crate::file::{
-    CachedPostgresFileUploadRepository, FileUploadReadRepository, FileUploadWriteRepository,
+    CachedPostgresFileUploadRepository, FileUpload, FileUploadReadRepository,
+    FileUploadWriteRepository,
 };
 use crate::storage::{
     FileSystemObjectStorageRemover, ObjectStorageRemoveError, ObjectStorageRemover,
@@ -62,6 +63,23 @@ where
             }
         };
 
+        self.delete_upload(&file_upload)
+    }
+
+    pub fn delete_if_expired(&self, id: Uuid) -> Result<bool, FileDeleteError> {
+        let Some(file_upload) = self.repository.find_by_id(&id)? else {
+            return Ok(false);
+        };
+        if !file_upload.is_expired_at(chrono::Utc::now().naive_utc()) {
+            return Ok(false);
+        }
+
+        self.delete_upload(&file_upload)?;
+        Ok(true)
+    }
+
+    fn delete_upload(&self, file_upload: &FileUpload) -> Result<(), FileDeleteError> {
+        let id = file_upload.id;
         let directory = file_upload.content_directory(&self.settings)?;
 
         debug!(

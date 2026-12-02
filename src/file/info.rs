@@ -96,12 +96,11 @@ where
     pub fn find(&self, id: &Uuid) -> Result<FileInfo, FileInfoError> {
         debug!("retrieving file info for file with id: {}", id.to_string());
         let file_upload = match self.repository.find_by_id(id)? {
-            Some(file_upload) => file_upload,
-            None => {
-                debug!(
-                    "file with id {} does not exist on the database",
-                    id.to_string()
-                );
+            Some(file_upload) if !file_upload.is_expired_at(chrono::Utc::now().naive_utc()) => {
+                file_upload
+            }
+            _ => {
+                debug!("file with id {} is unavailable", id.to_string());
                 return Err(FileInfoError::NotExists { id: id.clone() });
             }
         };

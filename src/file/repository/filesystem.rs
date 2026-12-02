@@ -14,12 +14,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs;
 use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use chrono::NaiveDateTime;
 use uuid::Uuid;
+use walkdir::{DirEntry, WalkDir};
 
 use crate::config::Settings;
 use crate::file::FileUpload;
@@ -28,7 +31,10 @@ use crate::storage::{
     ObjectStorageWriteError, ObjectStorageWriter,
 };
 
-use super::{FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository};
+use super::{
+    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
+    FileUploadRepositoryError, FileUploadWriteRepository,
+};
 
 const METADATA_FILENAME: &str = "metadata.json";
 
@@ -64,6 +70,33 @@ impl<R, W> FileSystemFileUploadRepository<R, W> {
     fn metadata_path(&self, id: &Uuid) -> PathBuf {
         FileUpload::directory_for_id(id, &self.settings).join(METADATA_FILENAME)
     }
+
+    fn read_cleanup_candidate(
+        &self,
+        entry: &DirEntry,
+    ) -> Result<Option<FileUpload>, FileUploadRepositoryError>
+    where
+        R: ObjectStorageReader,
+    {
+        if !entry.file_type().is_dir() {
+            return Ok(None);
+        }
+
+        let Some(name) = entry.file_name().to_str() else {
+            return Ok(None);
+        };
+
+        let Ok(id) = Uuid::parse_str(name) else {
+            return Ok(None);
+        };
+
+        if name != id.to_string() {
+            return Ok(None);
+        }
+
+        let upload = self.find_by_id(&id)?;
+        Ok(upload.filter(|upload| upload.expires_at.is_some()))
+    }
 }
 
 impl<R: ObjectStorageReader, W> FileUploadReadRepository for FileSystemFileUploadRepository<R, W> {
@@ -86,6 +119,54 @@ impl<R: ObjectStorageReader, W> FileUploadReadRepository for FileSystemFileUploa
         }
 
         Ok(Some(upload))
+    }
+}
+
+impl<R: ObjectStorageReader, W> FileUploadExpirationReader
+    for FileSystemFileUploadRepository<R, W>
+{
+    fn find_expirations(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError> {
+        let mut expirations = HashMap::with_capacity(ids.len());
+        for id in ids {
+            if let Some(upload) = self.find_by_id(id)? {
+                expirations.insert(*id, upload.expires_at);
+            }
+        }
+
+        Ok(expirations)
+    }
+}
+
+impl<R: ObjectStorageReader, W> ExpirationCleanupCandidateReader
+    for FileSystemFileUploadRepository<R, W>
+{
+    fn cleanup_candidates(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
+        FileUploadRepositoryError,
+    > {
+        let root = Path::new(&self.settings.upload.directory);
+        let entries = WalkDir::new(root).min_depth(1).max_depth(1);
+        let candidates = entries.into_iter().filter_map(move |entry| match entry {
+            Ok(entry) => self.read_cleanup_candidate(&entry).transpose(),
+            Err(error) => {
+                let directory_is_missing = error
+                    .io_error()
+                    .is_some_and(|io| io.kind() == ErrorKind::NotFound);
+
+                if error.depth() == 0 && directory_is_missing {
+                    return None;
+                }
+
+                Some(Err(metadata_error("scan upload directory", root, error)))
+            }
+        });
+
+        Ok(candidates)
     }
 }
 
@@ -116,6 +197,92 @@ fn metadata_error(action: &str, path: &Path, error: impl Display) -> FileUploadR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_status_distinguishes_missing_and_expiring_uploads() {
+        use crate::clock::FakeClock;
+        use crate::file::{FileRegistrationStatus, FileStatusFinder};
+
+        let directory = TestDirectory::new();
+        let repository = FileSystemFileUploadRepository::new(&directory.settings);
+        let permanent = sample_upload();
+        let now = permanent.uploaded_at;
+        let mut expired = sample_upload();
+        expired.expires_at = Some(now);
+        let mut active = sample_upload();
+        active.expires_at = Some(now + chrono::Duration::days(1));
+        for upload in [&permanent, &expired, &active] {
+            repository.save(upload).unwrap();
+        }
+
+        let missing = Uuid::new_v4();
+        let finder = FileStatusFinder::new(repository, FakeClock(now));
+        let statuses = finder
+            .find(&[missing, expired.id, permanent.id, active.id, expired.id])
+            .unwrap();
+        let statuses: Vec<_> = statuses
+            .into_iter()
+            .map(|entry| (entry.id, entry.status))
+            .collect();
+
+        assert_eq!(
+            statuses,
+            [
+                (missing, FileRegistrationStatus::NotFound),
+                (expired.id, FileRegistrationStatus::Expired),
+                (permanent.id, FileRegistrationStatus::Active),
+                (active.id, FileRegistrationStatus::Active),
+                (expired.id, FileRegistrationStatus::Expired),
+            ]
+        );
+    }
+
+    #[test]
+    fn scans_dated_metadata_lazily_and_continues_after_corrupt_json() {
+        let directory = TestDirectory::new();
+        let repository = FileSystemFileUploadRepository::new(&directory.settings);
+        let candidates = repository.cleanup_candidates().unwrap();
+
+        let mut expired = sample_upload();
+        expired.expires_at = Some(expired.uploaded_at - chrono::Duration::days(1));
+        repository.save(&expired).unwrap();
+        let mut active = sample_upload();
+        active.expires_at = Some(active.uploaded_at + chrono::Duration::days(1));
+        repository.save(&active).unwrap();
+        repository.save(&sample_upload()).unwrap();
+
+        let corrupt_path = repository.metadata_path(&Uuid::new_v4());
+        fs::create_dir(corrupt_path.parent().unwrap()).unwrap();
+        fs::write(corrupt_path, b"{").unwrap();
+
+        let (uploads, errors): (Vec<_>, Vec<_>) = candidates.partition(Result::is_ok);
+        let uploads: Vec<_> = uploads.into_iter().map(Result::unwrap).collect();
+        assert_eq!(uploads.len(), 2);
+        assert!(uploads.contains(&expired));
+        assert!(uploads.contains(&active));
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn cleanup_consumes_the_iterated_metadata() {
+        use crate::file::FileDeleter;
+        use crate::storage::FileSystemObjectStorageRemover;
+
+        let directory = TestDirectory::new();
+        let repository = FileSystemFileUploadRepository::new(&directory.settings);
+        let mut expired = sample_upload();
+        expired.expires_at = Some(expired.uploaded_at - chrono::Duration::days(1));
+        repository.save(&expired).unwrap();
+        let deleter = FileDeleter::new(
+            repository.clone(),
+            FileSystemObjectStorageRemover::new(),
+            &directory.settings,
+        );
+
+        crate::jobs::cleanup_expired_files(repository.clone(), deleter);
+
+        assert_eq!(repository.find_by_id(&expired.id).unwrap(), None);
+    }
 
     #[test]
     fn saves_and_replaces_metadata_in_the_upload_directory() {

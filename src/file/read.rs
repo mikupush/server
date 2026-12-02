@@ -158,8 +158,10 @@ where
         })?;
 
         match file_upload_result? {
-            Some(file_upload) => Ok(file_upload),
-            None => Err(FileReadError::NotExists { id }),
+            Some(file_upload) if !file_upload.is_expired_at(chrono::Utc::now().naive_utc()) => {
+                Ok(file_upload)
+            }
+            _ => Err(FileReadError::NotExists { id }),
         }
     }
 }
