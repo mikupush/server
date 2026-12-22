@@ -17,13 +17,14 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDateTime;
+use diesel::pg::PgRowByRowLoadingMode;
 use diesel::result::Error as DieselError;
 use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use r2d2::Error as PoolError;
 use uuid::Uuid;
 
 use crate::config::Settings;
-use crate::database::{DbPool, get_database_connection};
+use crate::database::{DbPool, build_database_pool, get_database_connection};
 use crate::file::{FileUpload, FileUploadModel};
 use crate::schema::file_uploads;
 use crate::tracing::ElapsedTimeTracing;
@@ -45,6 +46,38 @@ impl PostgresFileUploadRepository {
 
     pub fn get_with_settings(settings: &Settings) -> Self {
         Self::new(get_database_connection(settings))
+    }
+
+    /// Connects to an existing database without applying schema migrations.
+    pub fn connect_existing(settings: &Settings) -> Result<Self, FileUploadRepositoryError> {
+        Ok(Self::new(build_database_pool(settings)?))
+    }
+
+    /// Visits every upload once, reading the PostgreSQL result one row at a time.
+    pub fn visit_uploads<E>(
+        &self,
+        mut visit: impl FnMut(FileUpload) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<FileUploadRepositoryError>,
+    {
+        let mut connection = self
+            .db_pool
+            .get()
+            .map_err(FileUploadRepositoryError::from)?;
+        let records = file_uploads::table
+            .order(file_uploads::id.asc())
+            .load_iter::<FileUploadModel, PgRowByRowLoadingMode>(&mut *connection)
+            .map_err(FileUploadRepositoryError::from)?;
+
+        for record in records {
+            let upload = record
+                .map(FileUpload::from)
+                .map_err(FileUploadRepositoryError::from)?;
+            visit(upload)?;
+        }
+
+        Ok(())
     }
 }
 

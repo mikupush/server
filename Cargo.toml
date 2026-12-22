@@ -36,3 +36,6 @@ moka = { version = "0.12.15", features = ["future", "sync"] }
 log = "0.4.33"
 rand = "0.10.2"
 walkdir = "2.5.0"
+
+[workspace]
+members = ["tools/mikupush-server-postgres-to-filesystem"]

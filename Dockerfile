@@ -4,7 +4,7 @@ WORKDIR /builder
 
 COPY . .
 
-RUN cargo build --release
+RUN cargo build --locked --release --workspace
 
 FROM node:22.18.0 AS build-web
 
@@ -30,6 +30,7 @@ ENV RUST_BACKTRACE=0
 ENV RUST_LOG=info
 
 COPY --from=build /builder/target/release/mikupush-server .
+COPY --from=build /builder/target/release/mikupush-server-postgres-to-filesystem /usr/local/bin/mikupush-server-postgres-to-filesystem
 COPY --from=build-web /builder/dist dist
 RUN chmod +x /srv/mikupush-server
 

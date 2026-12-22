@@ -1,23 +1,24 @@
 // Miku Push! Server is the backend behind Miku Push!
 // Copyright (C) 2025  Miku Push! Team
-// 
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::env::EnvSettings;
 use crate::config::yaml::YamlSettings;
-use crate::config::{user_config_path, LoggingLevel};
+use crate::config::{LoggingLevel, user_config_path};
 use crate::logging::system_log_directory;
+use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -37,31 +38,44 @@ impl DataBase {
         let default = Self::default();
 
         Self {
-            host: env.database.host
+            host: env
+                .database
+                .host
                 .or_else(|| log_yaml_config("database.host", yaml.database.host))
                 .or_else(|| log_default_config("database.host", Some(default.host)))
                 .unwrap(),
-            port: env.database.port
+            port: env
+                .database
+                .port
                 .or_else(|| log_yaml_config("database.port", yaml.database.port))
                 .or_else(|| log_default_config("database.port", Some(default.port)))
                 .unwrap(),
-            database: env.database.database
+            database: env
+                .database
+                .database
                 .or_else(|| log_yaml_config("database.database", yaml.database.database))
                 .or_else(|| log_default_config("database.database", Some(default.database)))
                 .unwrap(),
-            user: env.database.user
+            user: env
+                .database
+                .user
                 .or_else(|| log_yaml_config("database.user", yaml.database.user))
                 .or_else(|| log_default_config("database.user", Some(default.user)))
                 .unwrap(),
-            password: env.database.password
-                .or_else(|| log_yaml_config("database.password", yaml.database.password))
-                .or_else(|| log_default_config("database.password", Some(default.password)))
+            password: env
+                .database
+                .password
+                .or_else(|| log_yaml_config_secret("database.password", yaml.database.password))
+                .or_else(|| log_default_config_secret("database.password", Some(default.password)))
                 .unwrap(),
         }
     }
-    
+
     pub fn url(&self) -> String {
-        format!("postgresql://{}:{}@{}:{}/{}", self.user, self.password, self.host, self.port, self.database)
+        format!(
+            "postgresql://{}:{}@{}:{}/{}",
+            self.user, self.password, self.host, self.port, self.database
+        )
     }
 }
 
@@ -72,7 +86,7 @@ impl Default for DataBase {
             port: 5432,
             database: "postgres".to_string(),
             user: "postgres".to_string(),
-            password: "postgres".to_string()
+            password: "postgres".to_string(),
         }
     }
 }
@@ -82,26 +96,34 @@ pub struct LoggingConfig {
     pub level: LoggingLevel,
     pub file_prefix: String,
     pub directory: String,
-    pub json: bool
+    pub json: bool,
 }
 
 impl LoggingConfig {
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
         let default = Self::default();
         Self {
-            level: env.log.level
+            level: env
+                .log
+                .level
                 .or_else(|| log_yaml_config("log.level", yaml.log.level))
                 .or_else(|| log_default_config("log.level", Some(default.level)))
                 .unwrap(),
-            file_prefix: env.log.file_prefix
+            file_prefix: env
+                .log
+                .file_prefix
                 .or_else(|| log_yaml_config("log.file_prefix", yaml.log.file_prefix))
                 .or_else(|| log_default_config("log.file_prefix", Some(default.file_prefix)))
                 .unwrap(),
-            directory: env.log.directory
+            directory: env
+                .log
+                .directory
                 .or_else(|| log_yaml_config("log.directory", yaml.log.directory))
                 .or_else(|| log_default_config("log.directory", Some(default.directory)))
                 .unwrap(),
-            json: env.log.json
+            json: env
+                .log
+                .json
                 .or_else(|| log_yaml_config("log.json", yaml.log.json))
                 .or_else(|| log_default_config("log.json", Some(default.json)))
                 .unwrap(),
@@ -115,7 +137,7 @@ impl Default for LoggingConfig {
             level: LoggingLevel::default(),
             file_prefix: "server".to_string(),
             directory: system_log_directory(),
-            json: false
+            json: false,
         }
     }
 }
@@ -136,35 +158,71 @@ impl Server {
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
         let default = Self::default();
         Self {
-            name: env.server.name
+            name: env
+                .server
+                .name
                 .or_else(|| log_yaml_config("server.name", yaml.server.name))
                 .or_else(|| log_default_config("server.name", Some(default.name)))
                 .unwrap(),
-            icon: env.server.icon
+            icon: env
+                .server
+                .icon
                 .or_else(|| log_yaml_config("server.icon", yaml.server.icon)),
-            host: env.server.host
+            host: env
+                .server
+                .host
                 .or_else(|| log_yaml_config("server.host", yaml.server.host))
                 .or_else(|| log_default_config("server.host", Some(default.host)))
                 .unwrap(),
-            port: env.server.port
+            port: env
+                .server
+                .port
                 .or_else(|| log_yaml_config("server.port", yaml.server.port))
                 .or_else(|| log_default_config("server.port", Some(default.port)))
                 .unwrap(),
-            static_directory: env.server.static_directory
-                .or_else(|| log_yaml_config("server.static_directory", yaml.server.static_directory))
-                .or_else(|| log_default_config("server.static_directory", Some(default.static_directory)))
+            static_directory: env
+                .server
+                .static_directory
+                .or_else(|| {
+                    log_yaml_config("server.static_directory", yaml.server.static_directory)
+                })
+                .or_else(|| {
+                    log_default_config("server.static_directory", Some(default.static_directory))
+                })
                 .unwrap(),
-            static_base_path: env.server.static_base_path
-                .or_else(|| log_yaml_config("server.static_base_path", yaml.server.static_base_path))
-                .or_else(|| log_default_config("server.static_base_path", Some(default.static_base_path)))
+            static_base_path: env
+                .server
+                .static_base_path
+                .or_else(|| {
+                    log_yaml_config("server.static_base_path", yaml.server.static_base_path)
+                })
+                .or_else(|| {
+                    log_default_config("server.static_base_path", Some(default.static_base_path))
+                })
                 .unwrap(),
-            templates_directory: env.server.templates_directory
-                .or_else(|| log_yaml_config("server.templates_directory", yaml.server.templates_directory))
-                .or_else(|| log_default_config("server.templates_directory", Some(default.templates_directory)))
+            templates_directory: env
+                .server
+                .templates_directory
+                .or_else(|| {
+                    log_yaml_config(
+                        "server.templates_directory",
+                        yaml.server.templates_directory,
+                    )
+                })
+                .or_else(|| {
+                    log_default_config(
+                        "server.templates_directory",
+                        Some(default.templates_directory),
+                    )
+                })
                 .unwrap(),
-            state_directory: env.server.state_directory
+            state_directory: env
+                .server
+                .state_directory
                 .or_else(|| log_yaml_config("server.state_directory", yaml.server.state_directory))
-                .or_else(|| log_default_config("server.state_directory", Some(default.state_directory)))
+                .or_else(|| {
+                    log_default_config("server.state_directory", Some(default.state_directory))
+                })
                 .unwrap(),
         }
     }
@@ -183,7 +241,6 @@ impl Default for Server {
             state_directory: "data/state".to_string(),
         }
     }
-
 }
 
 #[derive(Debug, Clone)]
@@ -198,19 +255,41 @@ impl Upload {
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
         let default = Self::default();
         Self {
-            max_size: env.upload.max_size
+            max_size: env
+                .upload
+                .max_size
                 .or_else(|| log_yaml_config("upload.max_size", yaml.upload.max_size))
                 .or_else(|| log_default_config("upload.max_size", default.max_size)),
-            directory: env.upload.directory
+            directory: env
+                .upload
+                .directory
                 .or_else(|| log_yaml_config("upload.directory", yaml.upload.directory))
                 .or_else(|| log_default_config("upload.directory", Some(default.directory)))
                 .unwrap(),
-            expires_in_seconds: env.upload.expires_in_seconds
-                .or_else(|| log_yaml_config("upload.expires_in_seconds", yaml.upload.expires_in_seconds))
-                .or_else(|| log_default_config("upload.expires_in_seconds", default.expires_in_seconds)),
-            expiration_cleanup_interval_seconds: env.upload.expiration_cleanup_interval_seconds
-                .or_else(|| log_yaml_config("upload.expiration_cleanup_interval_seconds", yaml.upload.expiration_cleanup_interval_seconds))
-                .or_else(|| log_default_config("upload.expiration_cleanup_interval_seconds", Some(default.expiration_cleanup_interval_seconds)))
+            expires_in_seconds: env
+                .upload
+                .expires_in_seconds
+                .or_else(|| {
+                    log_yaml_config("upload.expires_in_seconds", yaml.upload.expires_in_seconds)
+                })
+                .or_else(|| {
+                    log_default_config("upload.expires_in_seconds", default.expires_in_seconds)
+                }),
+            expiration_cleanup_interval_seconds: env
+                .upload
+                .expiration_cleanup_interval_seconds
+                .or_else(|| {
+                    log_yaml_config(
+                        "upload.expiration_cleanup_interval_seconds",
+                        yaml.upload.expiration_cleanup_interval_seconds,
+                    )
+                })
+                .or_else(|| {
+                    log_default_config(
+                        "upload.expiration_cleanup_interval_seconds",
+                        Some(default.expiration_cleanup_interval_seconds),
+                    )
+                })
                 .unwrap(),
         }
     }
@@ -252,13 +331,19 @@ impl Debug {
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
         let default = Self::default();
         Self {
-            enable: env.debug.enable
+            enable: env
+                .debug
+                .enable
                 .or_else(|| log_yaml_config("debug.enable", yaml.debug.enable))
                 .or_else(|| log_default_config("debug.enable", Some(default.enable)))
                 .unwrap(),
-            astro_dev_server: env.debug.astro_dev_server
+            astro_dev_server: env
+                .debug
+                .astro_dev_server
                 .or_else(|| log_yaml_config("debug.astro_dev_server", yaml.debug.astro_dev_server))
-                .or_else(|| log_default_config("debug.astro_dev_server", Some(default.astro_dev_server)))
+                .or_else(|| {
+                    log_default_config("debug.astro_dev_server", Some(default.astro_dev_server))
+                })
                 .unwrap(),
         }
     }
@@ -282,12 +367,18 @@ pub struct Settings {
     pub debug: Debug,
 }
 
-fn log_yaml_config<T>(key: &str, value: Option<T>) -> Option<T>
+pub const SECRET_MASK: &str = "*********";
+
+fn log_config<T>(source: &str, key: &str, value: Option<T>, secret: bool) -> Option<T>
 where
-    T: std::fmt::Debug
+    T: std::fmt::Debug,
 {
     if value.is_some() {
-        println!("using yaml config {}: {:?}", key, value);
+        if secret {
+            println!("using {} config {}: {}", source, key, SECRET_MASK);
+        } else {
+            println!("using {} config {}: {:?}", source, key, value);
+        }
     }
 
     value
@@ -295,18 +386,47 @@ where
 
 fn log_default_config<T>(key: &str, value: Option<T>) -> Option<T>
 where
-    T: std::fmt::Debug
+    T: std::fmt::Debug,
 {
-    if value.is_some() {
-        println!("using default config {}: {:?}", key, value);
-    }
+    log_config("default", key, value, false)
+}
 
-    value
+fn log_default_config_secret<T>(key: &str, value: Option<T>) -> Option<T>
+where
+    T: std::fmt::Debug,
+{
+    log_config("default", key, value, true)
+}
+
+fn log_yaml_config<T>(key: &str, value: Option<T>) -> Option<T>
+where
+    T: std::fmt::Debug,
+{
+    log_config("yaml", key, value, false)
+}
+
+fn log_yaml_config_secret<T>(key: &str, value: Option<T>) -> Option<T>
+where
+    T: std::fmt::Debug,
+{
+    log_config("yaml", key, value, true)
 }
 
 impl Settings {
-    pub fn new(server: Server, log: LoggingConfig, database: DataBase, upload: Upload, debug: Debug) -> Self {
-        Self { server, log, database, upload, debug }
+    pub fn new(
+        server: Server,
+        log: LoggingConfig,
+        database: DataBase,
+        upload: Upload,
+        debug: Debug,
+    ) -> Self {
+        Self {
+            server,
+            log,
+            database,
+            upload,
+            debug,
+        }
     }
 
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
@@ -346,8 +466,30 @@ impl Settings {
         Settings::from(yaml, env)
     }
 
+    /// Loads settings without falling back when an explicit file is missing or any selected file is invalid.
+    pub fn try_load(path: Option<PathBuf>) -> io::Result<Self> {
+        let explicit_path = path.is_some();
+        let path = path.unwrap_or_else(user_config_path);
+        let yaml = match YamlSettings::try_load(&path) {
+            Ok(yaml) => yaml,
+            Err(error) if !explicit_path && error.kind() == io::ErrorKind::NotFound => {
+                YamlSettings::default()
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", path.display()),
+                ));
+            }
+        };
+
+        Ok(Self::from(yaml, EnvSettings::load()))
+    }
+
     fn check_specified_path_exists(path: Option<PathBuf>) {
-        if let Some(path) = path && !path.exists() {
+        if let Some(path) = path
+            && !path.exists()
+        {
             panic!(
                 "error: configuration file not found: {}\n\
                  Use -c <path> or --config <path> with an existing file.",
@@ -433,7 +575,7 @@ mod tests {
             debug: EnvDebug::default(),
         };
         env.database.host = Some("env-db-host".to_string());
-        
+
         let mut yaml = YamlSettings::default();
         yaml.database.host = Some("yaml-db-host".to_string());
 

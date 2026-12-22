@@ -17,7 +17,8 @@
 use crate::config::LoggingLevel;
 use serde::Deserialize;
 use std::fs::File;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct YamlDataBase {
@@ -149,6 +150,11 @@ pub struct YamlSettings {
 }
 
 impl YamlSettings {
+    pub(super) fn try_load(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        serde_yaml::from_reader(file).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
     pub fn load(path: PathBuf) -> Self {
         println!("reading configuration file: {}", path.display());
         let file = match File::open(path.clone()) {

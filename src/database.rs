@@ -27,8 +27,7 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("./migrations");
 static DB_POOL: OnceLock<DbPool> = OnceLock::new();
 
 pub fn setup_database_connection(settings: &Settings) -> DbPool {
-    let manager = ConnectionManager::<PgConnection>::new(settings.database.url());
-    let pool = Pool::builder().build(manager).unwrap_or_else(|err| {
+    let pool = build_database_pool(settings).unwrap_or_else(|err| {
         error!("Error creating database connection pool: {}", err);
         panic!("Error creating pool: {}", err)
     });
@@ -39,6 +38,11 @@ pub fn setup_database_connection(settings: &Settings) -> DbPool {
         .expect("Error running migrations");
 
     pool
+}
+
+pub(crate) fn build_database_pool(settings: &Settings) -> Result<DbPool, r2d2::Error> {
+    let manager = ConnectionManager::<PgConnection>::new(settings.database.url());
+    Pool::builder().build(manager)
 }
 
 pub fn get_database_connection(settings: &Settings) -> DbPool {

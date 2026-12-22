@@ -1,20 +1,20 @@
 // Miku Push! Server is the backend behind Miku Push!
 // Copyright (C) 2025  Miku Push! Team
-// 
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::LoggingLevel;
+use crate::config::{LoggingLevel, SECRET_MASK};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 
@@ -34,8 +34,8 @@ impl EnvDataBase {
             port: env("MIKU_PUSH_DATABASE_PORT")
                 .map(|value| value.parse().expect("Database port must be a number")),
             database: env("MIKU_PUSH_DATABASE_NAME"),
-            user: env("MIKU_PUSH_DATABASE_USER"),
-            password: env("MIKU_PUSH_DATABASE_PASSWORD"),
+            user: env_secret("MIKU_PUSH_DATABASE_USER"),
+            password: env_secret("MIKU_PUSH_DATABASE_PASSWORD"),
         }
     }
 }
@@ -47,7 +47,7 @@ impl Default for EnvDataBase {
             port: None,
             database: None,
             user: None,
-            password: None
+            password: None,
         }
     }
 }
@@ -57,14 +57,13 @@ pub struct EnvLoggingConfig {
     pub level: Option<LoggingLevel>,
     pub file_prefix: Option<String>,
     pub directory: Option<String>,
-    pub json: Option<bool>
+    pub json: Option<bool>,
 }
 
 impl EnvLoggingConfig {
     pub fn load() -> Self {
         Self {
-            level: env("MIKU_PUSH_LOG_LEVEL")
-                .map(|value| LoggingLevel::from_string(value)),
+            level: env("MIKU_PUSH_LOG_LEVEL").map(|value| LoggingLevel::from_string(value)),
             file_prefix: env("MIKU_PUSH_LOG_FILE_PREFIX"),
             directory: env("MIKU_PUSH_LOG_DIRECTORY"),
             json: env("MIKU_PUSH_LOG_JSON")
@@ -79,7 +78,7 @@ impl Default for EnvLoggingConfig {
             level: None,
             file_prefix: None,
             directory: None,
-            json: None
+            json: None,
         }
     }
 }
@@ -122,7 +121,7 @@ impl Default for EnvServer {
             static_directory: None,
             static_base_path: None,
             templates_directory: None,
-            state_directory: None
+            state_directory: None,
         }
     }
 }
@@ -143,15 +142,26 @@ impl EnvUpload {
             directory: env("MIKU_PUSH_UPLOAD_DIRECTORY"),
             expires_in_seconds: env("MIKU_PUSH_UPLOAD_EXPIRES_IN_SECONDS")
                 .map(|value| value.parse().expect("upload expiration must be a number")),
-            expiration_cleanup_interval_seconds: env("MIKU_PUSH_UPLOAD_EXPIRATION_CLEANUP_INTERVAL")
-                .map(|value| value.parse().expect("upload expiration cleanup interval must be a number")),
+            expiration_cleanup_interval_seconds: env(
+                "MIKU_PUSH_UPLOAD_EXPIRATION_CLEANUP_INTERVAL",
+            )
+            .map(|value| {
+                value
+                    .parse()
+                    .expect("upload expiration cleanup interval must be a number")
+            }),
         }
     }
 }
 
 impl Default for EnvUpload {
     fn default() -> Self {
-        Self { max_size: None, directory: None, expires_in_seconds: None, expiration_cleanup_interval_seconds: None }
+        Self {
+            max_size: None,
+            directory: None,
+            expires_in_seconds: None,
+            expiration_cleanup_interval_seconds: None,
+        }
     }
 }
 
@@ -203,18 +213,34 @@ impl EnvSettings {
 
 static DOTENV_VARS: LazyLock<HashMap<String, String>> = LazyLock::new(|| load_dotenv());
 
-fn env(name: &str) -> Option<String> {
+fn get_env_value(name: &str, secret: bool) -> Option<String> {
+    let hide_secret = |value: &String| -> String {
+        if secret {
+            SECRET_MASK.to_string()
+        } else {
+            value.clone()
+        }
+    };
+
     if let Some(value) = DOTENV_VARS.get(name) {
-        println!("using dotenv variable {}: {}", name, value);
+        println!("using dotenv variable {}: {}", name, hide_secret(value));
         return Some(value.to_string());
     }
 
     if let Some(value) = std::env::var(name).ok() {
-        println!("using env variable {}: {}", name, value);
+        println!("using env variable {}: {}", name, hide_secret(&value));
         return Some(value.to_string());
     }
 
     None
+}
+
+fn env(name: &str) -> Option<String> {
+    get_env_value(name, false)
+}
+
+fn env_secret(name: &str) -> Option<String> {
+    get_env_value(name, true)
 }
 
 fn load_dotenv() -> HashMap<String, String> {
@@ -241,7 +267,7 @@ fn load_dotenv() -> HashMap<String, String> {
             }
         }
 
-        return variables
+        return variables;
     }
 
     HashMap::new()

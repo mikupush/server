@@ -8,10 +8,10 @@ web:
 	npm run build
 
 server-debug:
-	cargo build
+	cargo build --locked --workspace
 
 server-release:
-	cargo build --release
+	cargo build --locked --release --workspace
 
 linux-debug: web server-debug
 	scripts/deb-package.sh debug && scripts/tar-package.sh debug
