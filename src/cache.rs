@@ -16,9 +16,9 @@
 
 use std::collections::HashMap;
 use std::ops::Add;
-use std::sync::{Arc, LazyLock, LockResult, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use chrono::{TimeDelta, Utc};
+use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tracing::{debug, warn};
@@ -45,8 +45,6 @@ impl Cache for NoOpCache {
     fn invalidate(&self, _key: &str) {}
 }
 
-static CACHE_INSTANCE: LazyLock<MokaCache> = LazyLock::new(|| MokaCache::initialize());
-
 #[derive(Debug, Clone)]
 pub struct MokaCache {
     cache: moka::sync::Cache<String, String>,
@@ -59,17 +57,6 @@ impl MokaCache {
             cache: moka::sync::Cache::new(10_000),
             short_lived_keys: Arc::new(Mutex::new(HashMap::new()))
         }
-    }
-
-    pub fn initialize() -> Self {
-        let cache = MokaCache::new();
-        // start invalidate caches job on singleton initialization
-        cache.start_invalidate_expired();
-        cache
-    }
-
-    pub fn current() -> Self {
-        CACHE_INSTANCE.clone()
     }
 
     pub fn start_invalidate_expired(&self) {
@@ -100,6 +87,7 @@ impl MokaCache {
                     let _ = short_lived_keys_guard.remove(&key);
                 }
 
+                drop(short_lived_keys_guard);
                 std::thread::sleep(Duration::from_millis(1));
             }
         });

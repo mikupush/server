@@ -15,13 +15,12 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::hash::{BuildHasher, RandomState};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use crate::cache::{Cache, MokaCache};
-use crate::config::Settings;
 use crate::file::FileUpload;
 
 use super::{
@@ -31,9 +30,6 @@ use super::{
 
 const FILE_UPLOAD_CACHE_TTL: Duration = Duration::from_secs(15);
 const LOCK_COUNT: usize = 64;
-
-static MOKA_FILE_UPLOAD_CACHE: LazyLock<FileUploadMokaCacheRepository> =
-    LazyLock::new(|| FileUploadMokaCacheRepository::new(MokaCache::current()));
 
 #[derive(Debug, Clone)]
 pub struct FileUploadMokaCacheRepository {
@@ -152,18 +148,11 @@ pub type CachedPostgresFileUploadRepository =
     CachedFileUploadRepository<PostgresFileUploadRepository, FileUploadMokaCacheRepository>;
 
 impl CachedPostgresFileUploadRepository {
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            PostgresFileUploadRepository::get_with_settings(settings),
-            MOKA_FILE_UPLOAD_CACHE.clone(),
-        )
-    }
-
     #[cfg(test)]
     pub fn for_integration(pool: &crate::database::DbPool) -> Self {
         Self::new(
             PostgresFileUploadRepository::new(pool.clone()),
-            FileUploadMokaCacheRepository::new(MokaCache::initialize()),
+            FileUploadMokaCacheRepository::new(MokaCache::new()),
         )
     }
 }

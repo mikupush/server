@@ -34,21 +34,23 @@ async fn get_server_info(settings: web::Data<Settings>) -> impl Responder {
     HttpResponse::Ok().json(info)
 }
 
-static CACHED_ICON_MIME_TYPE: OnceLock<String> = OnceLock::new();
-static CACHED_ICON_CONTENT: OnceLock<Vec<u8>> = OnceLock::new();
+#[derive(Default)]
+pub(crate) struct ServerIconCache {
+    icon: OnceLock<(String, web::Bytes)>,
+}
+
 const MAX_ICON_SIZE: usize = 1024 * 1024; // 1MB
 
 #[get("/api/icon")]
-async fn get_server_icon(settings: web::Data<Settings>) -> impl Responder {
-    #[cfg(not(test))]
-    if CACHED_ICON_CONTENT.get().is_some() && CACHED_ICON_MIME_TYPE.get().is_some() {
+async fn get_server_icon(
+    settings: web::Data<Settings>,
+    cache: web::Data<ServerIconCache>,
+) -> impl Responder {
+    if let Some((content_type, content)) = cache.icon.get() {
         debug!("using cached server icon");
-        let content = CACHED_ICON_CONTENT.get().unwrap();
-        let content_type = CACHED_ICON_MIME_TYPE.get().unwrap();
-
-        return HttpResponse::build(StatusCode::OK)
+        return HttpResponse::Ok()
             .content_type(content_type.clone())
-            .body(content.clone())
+            .body(content.clone());
     }
 
     let server = settings.server.clone();
@@ -89,11 +91,8 @@ async fn get_server_icon(settings: web::Data<Settings>) -> impl Responder {
 
     buffer.truncate(read);
 
-    #[cfg(not(test))]
-    {
-        let _ = CACHED_ICON_MIME_TYPE.set(content_type.clone());
-        let _ = CACHED_ICON_CONTENT.set(buffer.clone());
-    }
+    let buffer = web::Bytes::from(buffer);
+    let _ = cache.icon.set((content_type.clone(), buffer.clone()));
 
     HttpResponse::build(StatusCode::OK)
         .content_type(content_type)
@@ -138,6 +137,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(settings.clone()))
+                .app_data(web::Data::new(ServerIconCache::default()))
                 .service(get_server_icon)
         ).await;
 
@@ -158,6 +158,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(settings.clone()))
+                .app_data(web::Data::new(ServerIconCache::default()))
                 .service(get_server_icon)
         ).await;
 
@@ -178,6 +179,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(settings.clone()))
+                .app_data(web::Data::new(ServerIconCache::default()))
                 .service(get_server_icon)
         ).await;
 
@@ -198,6 +200,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(settings.clone()))
+                .app_data(web::Data::new(ServerIconCache::default()))
                 .service(get_server_icon)
         ).await;
 

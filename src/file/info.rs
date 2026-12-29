@@ -14,12 +14,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::cache::{Cache, MokaCache};
+use crate::cache::Cache;
 use crate::config::Settings;
 use crate::file::error::FileInfoError;
 use crate::file::upload::FileUpload;
-use crate::file::{CachedPostgresFileUploadRepository, FileUploadReadRepository};
-use crate::storage::{FileSystemObjectStorageCounter, ObjectStorageCounter};
+use crate::file::FileUploadReadRepository;
+use crate::storage::ObjectStorageCounter;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -151,20 +151,10 @@ where
     }
 }
 
-impl FileInfoFinder<CachedPostgresFileUploadRepository, FileSystemObjectStorageCounter, MokaCache> {
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            CachedPostgresFileUploadRepository::get_with_settings(settings),
-            FileSystemObjectStorageCounter::new(),
-            MokaCache::current(),
-            settings,
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::FileSystemObjectStorageCounter;
     use crate::cache::NoOpCache;
     use crate::config::Settings;
     use crate::database::DbPool;

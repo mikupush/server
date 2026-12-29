@@ -20,9 +20,6 @@ use crate::config::{LoggingLevel, user_config_path};
 use crate::logging::system_log_directory;
 use std::io;
 use std::path::PathBuf;
-use std::sync::OnceLock;
-
-static SETTINGS_INSTANCE: OnceLock<Settings> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct DataBase {
@@ -439,27 +436,8 @@ impl Settings {
         }
     }
 
-    pub fn setup_global_from(path: Option<PathBuf>) -> Self {
-        Self::check_specified_path_exists(path.clone());
-        let settings = Settings::load(path);
-        let result = SETTINGS_INSTANCE.set(settings.clone());
-
-        if let Err(_) = result {
-            println!("failed to set global configuration, it could be already set");
-        }
-
-        settings
-    }
-
-    pub fn get() -> Settings {
-        if let Some(settings) = SETTINGS_INSTANCE.get() {
-            return settings.clone();
-        }
-
-        panic!("failed to get global settings, it could be setup before");
-    }
-
     pub fn load(path: Option<PathBuf>) -> Self {
+        Self::check_specified_path_exists(path.clone());
         let path = path.unwrap_or_else(|| user_config_path());
         let yaml = YamlSettings::load(path);
         let env = EnvSettings::load();

@@ -17,13 +17,13 @@
 use crate::config::Settings;
 use crate::file::upload::FileUpload;
 use crate::file::{
-    CachedPostgresFileUploadRepository, FileUploadReadRepository, FileUploadWriteRepository,
+    FileUploadReadRepository, FileUploadWriteRepository,
 };
 use crate::file::{FileSizeLimiter, FileUploadError};
 use crate::routes::FileCreate;
 use chrono::Duration;
 
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 
 #[derive(Debug, Clone)]
 pub struct FileRegister<FR, C>
@@ -81,17 +81,6 @@ where
         self.repository.save(&file_upload.clone())?;
 
         Ok(file_upload)
-    }
-}
-
-impl FileRegister<CachedPostgresFileUploadRepository, SystemClock> {
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            CachedPostgresFileUploadRepository::get_with_settings(&settings),
-            FileSizeLimiter::new(settings),
-            settings,
-            SystemClock,
-        )
     }
 }
 

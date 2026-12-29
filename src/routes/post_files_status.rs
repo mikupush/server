@@ -1,6 +1,5 @@
-use crate::clock::SystemClock;
-use crate::database::DbPool;
-use crate::file::{FileStatusEntry, FileStatusFinder, PostgresFileUploadRepository};
+use crate::bootstrap::AppFileStatusFinder;
+use crate::file::FileStatusEntry;
 use crate::routes::{ErrorResponse, RouteError};
 use actix_web::{HttpResponse, post, web};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
@@ -45,7 +44,7 @@ struct FileStatusResponse {
 #[post("/api/files/status")]
 pub async fn post_files_status(
     request: web::Json<FileStatusRequest>,
-    pool: web::Data<DbPool>,
+    finder: web::Data<AppFileStatusFinder>,
 ) -> HttpResponse {
     let files = request.into_inner().files;
     if files.len() > MAX_FILE_IDS {
@@ -53,8 +52,6 @@ pub async fn post_files_status(
             .json(ErrorResponse::from(RouteError::InvalidRequestBody));
     }
 
-    let repository = PostgresFileUploadRepository::new(pool.get_ref().clone());
-    let finder = FileStatusFinder::new(repository, SystemClock);
     match web::block(move || finder.find(&files)).await {
         Ok(Ok(files)) => HttpResponse::Ok().json(FileStatusResponse { files }),
         Ok(Err(error)) => HttpResponse::InternalServerError().json(ErrorResponse::from(error)),
@@ -75,16 +72,23 @@ mod tests {
     use diesel::r2d2::ConnectionManager;
     use serde_json::{Value, json};
 
-    fn idle_pool() -> web::Data<DbPool> {
+    fn idle_finder() -> web::Data<AppFileStatusFinder> {
+        use crate::clock::SystemClock;
+        use crate::database::DbPool;
+        use crate::file::PostgresFileUploadRepository;
         let manager = ConnectionManager::<PgConnection>::new("postgresql://localhost/mikupush");
-        web::Data::new(DbPool::builder().min_idle(Some(0)).build_unchecked(manager))
+        let pool = DbPool::builder().min_idle(Some(0)).build_unchecked(manager);
+        web::Data::new(AppFileStatusFinder::new(
+            PostgresFileUploadRepository::new(pool),
+            SystemClock,
+        ))
     }
 
     #[actix_web::test]
     async fn rejects_invalid_batches_with_bad_request() {
         let app = test::init_service(
             App::new()
-                .app_data(idle_pool())
+                .app_data(idle_finder())
                 .app_data(web::JsonConfig::default().error_handler(json_error_handler))
                 .service(post_files_status),
         )
@@ -110,8 +114,12 @@ mod tests {
 
     #[actix_web::test]
     async fn returns_an_empty_result_for_an_empty_batch() {
-        let app =
-            test::init_service(App::new().app_data(idle_pool()).service(post_files_status)).await;
+        let app = test::init_service(
+            App::new()
+                .app_data(idle_finder())
+                .service(post_files_status),
+        )
+        .await;
         let request = test::TestRequest::post()
             .uri("/api/files/status")
             .set_json(json!({"files": []}))

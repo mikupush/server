@@ -21,11 +21,11 @@ mod delete;
 mod read;
 mod info;
 mod status;
-mod chunk_size;
+pub(crate) mod chunk_size;
 mod repository;
 pub mod error;
 mod part;
-mod lock;
+pub(crate) mod lock;
 
 pub use delete::*;
 pub use info::*;

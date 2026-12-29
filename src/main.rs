@@ -33,6 +33,6 @@ struct Cli {
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     let cli = Cli::parse();
-    let settings = Settings::setup_global_from(cli.config);
+    let settings = Settings::load(cli.config);
     serve(settings).await
 }

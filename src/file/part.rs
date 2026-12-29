@@ -17,7 +17,7 @@
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ use crate::file::{
     FileUploadWriteRepository,
 };
 use crate::storage::{
-    FileSystemObjectStorageAppender, FileSystemObjectStorageReader, FileSystemObjectStorageRemover,
+    FileSystemObjectStorageRemover,
     ObjectStorageAppendError, ObjectStorageAppender, ObjectStorageReader, ObjectStorageRemoveError,
     ObjectStorageRemover,
 };
@@ -148,25 +148,6 @@ where
     }
 }
 
-impl
-    FileAssembler<
-        CachedPostgresFileUploadRepository,
-        FileSystemObjectStorageReader,
-        FileSystemObjectStorageAppender,
-        FileSystemPartCleanupQueue,
-    >
-{
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self {
-            settings: settings.clone(),
-            repository: CachedPostgresFileUploadRepository::get_with_settings(&settings),
-            reader: FileSystemObjectStorageReader::new(),
-            appender: FileSystemObjectStorageAppender::new(),
-            cleanup: FileSystemPartCleanupQueue::get_instance().clone(),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub enum FileAssembleError {
     IO(String),
@@ -253,19 +234,6 @@ where
     }
 }
 
-type FileSystemAssembledFilePartsCleaner =
-    AssembledFilePartsCleaner<FileSystemObjectStorageRemover, CachedPostgresFileUploadRepository>;
-
-impl FileSystemAssembledFilePartsCleaner {
-    fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            FileSystemObjectStorageRemover::new(),
-            CachedPostgresFileUploadRepository::get_with_settings(&settings),
-            settings,
-        )
-    }
-}
-
 #[derive(Debug)]
 pub enum PartCleanupError {
     IO(String),
@@ -322,9 +290,6 @@ impl PartCleanupDelivery {
     }
 }
 
-static FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE: OnceLock<FileSystemPartCleanupQueue> =
-    OnceLock::new();
-
 #[derive(Clone)]
 pub struct FileSystemPartCleanupQueue {
     sender: std::sync::mpsc::Sender<Uuid>,
@@ -358,18 +323,9 @@ impl FileSystemPartCleanupQueue {
         }
     }
 
-    pub fn initialize_with_settings(settings: &Settings) -> Self {
-        FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE
-            .get_or_init(|| {
-                let path = Path::new(&settings.server.state_directory);
-                Self::new(&path.join("part_cleanup_queue"))
-            })
-            .clone()
-    }
-
-    /// Get the queue current instance, it must be initialized, if not it panic
-    pub fn get_instance<'a>() -> &'a Self {
-        FILE_SYSTEM_PART_CLEANUP_QUEUE_INSTANCE.get().unwrap()
+    pub fn from_settings(settings: &Settings) -> Self {
+        let path = Path::new(&settings.server.state_directory);
+        Self::new(&path.join("part_cleanup_queue"))
     }
 
     fn restore_pending(
@@ -518,19 +474,6 @@ pub type FileSystemPartCleanupWorker = PartCleanupWorker<
     InMemoryChunkedReaderLocker,
     FileSystemPartCleanupQueue,
 >;
-
-impl FileSystemPartCleanupWorker {
-    /// initializes the queue and start consuming it
-    pub fn start_consuming(settings: &Settings) {
-        let instance = Self::new(
-            FileSystemAssembledFilePartsCleaner::get_with_settings(&settings),
-            InMemoryChunkedReaderLocker::get_instance(),
-            FileSystemPartCleanupQueue::initialize_with_settings(&settings),
-        );
-
-        instance.start();
-    }
-}
 
 #[cfg(test)]
 mod cleanup_tests {

@@ -16,20 +16,20 @@
 
 use crate::config::Settings;
 use crate::file::FileSizeLimiter;
-use crate::file::chunk_size::{ChunkedUploadSizeAccumulator, InMemoryChunkedUploadSizeAccumulator};
+use crate::file::chunk_size::ChunkedUploadSizeAccumulator;
 use crate::file::error::Error;
 use crate::file::{
-    CachedPostgresFileUploadRepository, FilePart, FileUploadReadRepository,
+    FilePart, FileUploadReadRepository,
     FileUploadRepositoryError, FileUploadWriteRepository,
 };
 use crate::storage::{
-    FileSystemObjectStorageRemover, FileSystemObjectStorageWriter, ObjectStorageRemoveError,
-    ObjectStorageRemover, ObjectStorageWriteError, ObjectStorageWriter,
+    ObjectStorageRemoveError,
+    ObjectStorageWriteError, ObjectStorageWriter,
 };
 use chrono::NaiveDateTime;
 use diesel::{AsChangeset, Insertable, Queryable};
 use serde::{Deserialize, Serialize};
-use std::fmt::{Display, format};
+use std::fmt::Display;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncRead;
@@ -263,24 +263,6 @@ where
     }
 }
 
-impl
-    FileUploader<
-        CachedPostgresFileUploadRepository,
-        FileSystemObjectStorageWriter,
-        InMemoryChunkedUploadSizeAccumulator,
-    >
-{
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            CachedPostgresFileUploadRepository::get_with_settings(settings),
-            FileSystemObjectStorageWriter::new(),
-            settings,
-            FileSizeLimiter::new(settings),
-            InMemoryChunkedUploadSizeAccumulator::new(),
-        )
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub enum FileUploadError {
     Exists,
@@ -407,7 +389,6 @@ pub mod tests {
     use crate::file::{FileSizeLimiter, FileUploadError, FileUploader};
     use crate::storage::{FakeObjectStorageWriter, FileSystemObjectStorageWriter};
     use bytes::Bytes;
-    use r2d2::Pool;
     use std::collections::HashMap;
     use tokio_util::io::StreamReader;
     use uuid::Uuid;

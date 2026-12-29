@@ -20,6 +20,7 @@ use actix_web::{App, HttpServer, web};
 use std::time::Duration;
 use tracing_actix_web::TracingLogger;
 
+mod bootstrap;
 mod cache;
 mod clock;
 mod config;
@@ -41,8 +42,6 @@ pub use file::{
     FileUploadWriteRepository, PostgresFileUploadRepository,
 };
 
-use database::setup_database_connection;
-use file::{FileDeleter, FileSystemPartCleanupWorker};
 use logging::configure_logging;
 use routes::json_error_handler;
 
@@ -53,27 +52,13 @@ pub async fn serve(settings: Settings) -> std::io::Result<()> {
     // logging config
     let _guard = configure_logging(&settings);
 
-    // database connection pool
-    let pool = setup_database_connection(&settings);
+    let services = bootstrap::start(&settings);
 
-    // Workers
-    FileSystemPartCleanupWorker::start_consuming(&settings);
-
-    // launch expiration clean job
-    if settings.upload.expires_in_seconds.is_some() {
-        let candidate_reader = PostgresFileUploadRepository::new(pool.clone());
-        let deleter = FileDeleter::get_with_settings(&settings);
-        let interval = Duration::from_secs(settings.upload.expiration_cleanup_interval_seconds);
-        jobs::ExpirationCleanupJob::new(candidate_reader, deleter).start(interval);
-    }
-
-    let settings_clone = settings.clone();
     HttpServer::new(move || {
         App::new()
             .wrap(TracingLogger::default())
             .app_data(web::JsonConfig::default().error_handler(json_error_handler))
-            .app_data(web::Data::new(settings_clone.clone()))
-            .app_data(web::Data::new(pool.clone()))
+            .configure(|config| services.configure(config))
             .service(
                 web::scope(&settings.server.static_base_path)
                     .wrap(DefaultHeaders::new().add(("Cache-Control", "public, max-age=31536000")))

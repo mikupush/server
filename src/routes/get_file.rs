@@ -14,8 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
-use crate::file::FileInfoFinder;
+use crate::bootstrap::AppFileInfoFinder;
 use crate::file::error::FileInfoError;
 use crate::routes::ErrorResponse;
 use crate::routes::error::helper;
@@ -27,10 +26,9 @@ use uuid::Uuid;
 
 #[get("/api/file/{id}")]
 pub async fn get_file_info(
-    settings: web::Data<Settings>,
+    finder: web::Data<AppFileInfoFinder>,
     id: web::Path<String>,
 ) -> Result<HttpResponse> {
-    let finder = FileInfoFinder::get_with_settings(&settings);
     let time_tracing = ElapsedTimeTracing::new("get_file_info");
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
@@ -65,18 +63,19 @@ fn handle_get_file_info_failure(err: FileInfoError) -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+    use crate::bootstrap::{test_services, test_services_with_pool};
     use crate::config::Settings;
     use crate::database::setup_database_connection;
     use crate::file::error::file_delete_codes;
     use crate::file::{FileInfo, FileStatus};
     use crate::routes::error::code;
     use crate::routes::utils::tests::{
-        FileCreateFactories, FileCreateStub, IntegrationTestFileUploadFactory,
+        FileCreateFactories, IntegrationTestFileUploadFactory,
         create_test_file_upload, register_test_file,
     };
     use crate::routes::{ErrorResponse, get_file_info};
     use actix_web::http::{Method, StatusCode};
-    use actix_web::{App, test, web};
+    use actix_web::{App, test};
     use serial_test::serial;
     use uuid::Uuid;
 
@@ -90,11 +89,11 @@ mod tests {
         let pool = setup_database_connection(&settings);
         let (content, mut upload) = create_test_file_upload(&settings, pool.clone());
         upload.expires_at = Some(upload.uploaded_at - chrono::Duration::seconds(1));
-        let repository = PostgresFileUploadRepository::new(pool);
+        let repository = PostgresFileUploadRepository::new(pool.clone());
         repository.save(&upload).unwrap();
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_file_info)
                 .service(get_download)
                 .service(get_download_part),
@@ -126,7 +125,7 @@ mod tests {
         let pool = setup_database_connection(&settings);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_file_info),
         )
         .await;
@@ -156,7 +155,7 @@ mod tests {
         let pool = setup_database_connection(&settings);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_file_info),
         )
         .await;
@@ -193,7 +192,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_file_info),
         )
         .await;
@@ -222,7 +221,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_file_info),
         )
         .await;
@@ -247,7 +246,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_file_info),
         )
         .await;

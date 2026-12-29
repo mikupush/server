@@ -18,13 +18,11 @@ use crate::config::Settings;
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::PgConnection;
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
-use std::sync::OnceLock;
 use tracing::error;
 
 pub type DbPool = Pool<ConnectionManager<PgConnection>>;
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("./migrations");
-static DB_POOL: OnceLock<DbPool> = OnceLock::new();
 
 pub fn setup_database_connection(settings: &Settings) -> DbPool {
     let pool = build_database_pool(settings).unwrap_or_else(|err| {
@@ -44,28 +42,28 @@ pub(crate) fn build_database_pool(settings: &Settings) -> Result<DbPool, r2d2::E
     let manager = ConnectionManager::<PgConnection>::new(settings.database.url());
     Pool::builder().build(manager)
 }
-
-pub fn get_database_connection(settings: &Settings) -> DbPool {
-    DB_POOL.get_or_init(|| setup_database_connection(settings)).clone()
+pub(crate) struct DatabaseHealthCheck {
+    pool: DbPool,
 }
 
-#[cfg(test)]
-pub mod tests {
-    use crate::config::Settings;
-    use crate::database::{setup_database_connection, DbPool};
-    use std::sync::OnceLock;
+impl DatabaseHealthCheck {
+    pub(crate) fn new(pool: DbPool) -> Self {
+        Self { pool }
+    }
 
-    static TEST_DB_POOL: OnceLock<DbPool> = OnceLock::new();
-
-    pub fn get_test_database_connection() -> DbPool {
-        if let Some(pool) = TEST_DB_POOL.get() {
-            return pool.clone();
+    pub(crate) fn check(&self) -> bool {
+        use diesel::RunQueryDsl;
+        let mut connection = match self.pool.get() {
+            Ok(connection) => connection,
+            Err(error) => {
+                tracing::warn!("unable to get database connection from connection pool: {error}");
+                return false;
+            }
+        };
+        if let Err(error) = diesel::sql_query("SELECT 1").execute(&mut connection) {
+            tracing::warn!("database connection check failed: {error}");
+            return false;
         }
-
-        let settings = Settings::load(None);
-        let pool = setup_database_connection(&settings);
-        TEST_DB_POOL.set(pool.clone())
-            .expect("database connection pool already set");
-        pool
+        true
     }
 }

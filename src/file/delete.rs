@@ -17,11 +17,11 @@
 use crate::config::Settings;
 use crate::file::error::FileDeleteError;
 use crate::file::{
-    CachedPostgresFileUploadRepository, FileUpload, FileUploadReadRepository,
+    FileUpload, FileUploadReadRepository,
     FileUploadWriteRepository,
 };
 use crate::storage::{
-    FileSystemObjectStorageRemover, ObjectStorageRemoveError, ObjectStorageRemover,
+    ObjectStorageRemoveError, ObjectStorageRemover,
 };
 use tracing::debug;
 use uuid::Uuid;
@@ -97,24 +97,6 @@ where
         self.writer.delete(&id)?;
 
         Ok(())
-    }
-}
-
-impl
-    FileDeleter<
-        CachedPostgresFileUploadRepository,
-        CachedPostgresFileUploadRepository,
-        FileSystemObjectStorageRemover,
-    >
-{
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        let repository = CachedPostgresFileUploadRepository::get_with_settings(settings);
-        Self::new(
-            repository.clone(),
-            repository,
-            FileSystemObjectStorageRemover::new(),
-            settings,
-        )
     }
 }
 

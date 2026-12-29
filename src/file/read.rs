@@ -17,22 +17,16 @@
 use crate::config::Settings;
 use crate::file::FilePart;
 use crate::file::error::FileReadError;
-use crate::file::lock::{ChunkedReaderLocker, InMemoryChunkedReaderLocker};
+use crate::file::lock::ChunkedReaderLocker;
 use crate::file::upload::FileUpload;
-use crate::file::{CachedPostgresFileUploadRepository, FileUploadReadRepository};
-use crate::storage::{
-    FileSystemObjectStorageReader, ObjectStorageReader, ObjectStorageReaderFactory,
-};
+use crate::file::FileUploadReadRepository;
+use crate::storage::ObjectStorageReader;
 use bytes::Bytes;
-use futures::future::Either;
-use futures::stream::{self, BoxStream, StreamExt};
 use std::io;
 use std::io::Read;
 use std::path::Path;
-use std::pin::Pin;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::Sender;
-use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, warn};
 use uuid::Uuid;
@@ -163,23 +157,6 @@ where
             }
             _ => Err(FileReadError::NotExists { id }),
         }
-    }
-}
-
-impl
-    FileReader<
-        CachedPostgresFileUploadRepository,
-        FileSystemObjectStorageReader,
-        InMemoryChunkedReaderLocker,
-    >
-{
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            CachedPostgresFileUploadRepository::get_with_settings(&settings),
-            FileSystemObjectStorageReader::new(),
-            InMemoryChunkedReaderLocker::get_instance(),
-            settings,
-        )
     }
 }
 
@@ -381,6 +358,9 @@ fn send_reader_bytes(reader: &mut impl Read, sender: &Sender<io::Result<Bytes>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
+    use crate::file::lock::InMemoryChunkedReaderLocker;
+    use crate::storage::FileSystemObjectStorageReader;
 
     #[tokio::test]
     async fn unlocks_when_reading_parts_fails() {

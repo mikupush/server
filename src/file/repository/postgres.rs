@@ -24,7 +24,7 @@ use r2d2::Error as PoolError;
 use uuid::Uuid;
 
 use crate::config::Settings;
-use crate::database::{DbPool, build_database_pool, get_database_connection};
+use crate::database::{DbPool, build_database_pool};
 use crate::file::{FileUpload, FileUploadModel};
 use crate::schema::file_uploads;
 use crate::tracing::ElapsedTimeTracing;
@@ -44,10 +44,6 @@ pub struct PostgresFileUploadRepository {
 impl PostgresFileUploadRepository {
     pub fn new(db_pool: DbPool) -> Self {
         Self { db_pool }
-    }
-
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(get_database_connection(settings))
     }
 
     /// Connects to an existing database without applying schema migrations.

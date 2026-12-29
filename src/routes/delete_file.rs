@@ -14,10 +14,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
+use crate::bootstrap::AppFileDeleter;
 use crate::file::error::FileDeleteError;
 use crate::routes::ErrorResponse;
-use crate::file::FileDeleter;
 use actix_web::error::Result;
 use actix_web::{delete, web, HttpResponse};
 use tracing::debug;
@@ -27,11 +26,10 @@ use crate::tracing::ElapsedTimeTracing;
 
 #[delete("/api/file/{id}")]
 pub async fn delete_file(
-    settings: web::Data<Settings>,
+    deleter: web::Data<AppFileDeleter>,
     id: web::Path<String>
 ) -> Result<HttpResponse> {
     let time_tracing = ElapsedTimeTracing::new("delete_file");
-    let deleter = FileDeleter::get_with_settings(&settings);
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
         return Ok(helper::invalid_uuid("id", id.to_string()))
@@ -63,6 +61,7 @@ fn handle_delete_file_failure(err: FileDeleteError) -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+    use crate::bootstrap::{test_services, test_services_with_pool};
     use crate::config::Settings;
     use crate::database::{setup_database_connection, DbPool};
     use crate::file::error::file_delete_codes;
@@ -71,7 +70,7 @@ mod tests {
     use crate::routes::{delete_file, get_file_info, ErrorResponse};
     use crate::schema::file_uploads;
     use actix_web::http::{Method, StatusCode};
-    use actix_web::{test, web, App};
+    use actix_web::{test, App};
     use diesel::{OptionalExtension, QueryDsl, RunQueryDsl};
     use serial_test::serial;
     use uuid::Uuid;
@@ -83,7 +82,7 @@ mod tests {
         let pool = setup_database_connection(&settings);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(delete_file)
                 .service(get_file_info)
         ).await;
@@ -113,7 +112,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(delete_file)
         ).await;
 
@@ -137,7 +136,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(delete_file)
         ).await;
 

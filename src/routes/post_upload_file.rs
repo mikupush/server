@@ -14,15 +14,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
+use crate::bootstrap::{AppFileUploader, AppFileAssembler};
 use crate::routes::error::helper;
-use crate::file::FileAssembler;
 use crate::routes::error::ErrorResponse;
-use crate::file::{FileUploadError, FileUploader};
+use crate::file::FileUploadError;
 use actix_web::web::Payload;
-use actix_web::{post, web, HttpRequest, HttpResponse, Result};
+use actix_web::{post, web, HttpResponse, Result};
 use futures::TryStreamExt;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tokio_util::io::StreamReader;
 use tracing::debug;
 use uuid::Uuid;
@@ -30,12 +29,11 @@ use crate::tracing::ElapsedTimeTracing;
 
 #[post("/api/file/{id}/upload")]
 pub async fn post_upload_file(
-    settings: web::Data<Settings>,
+    file_uploader: web::Data<AppFileUploader>,
     id: web::Path<String>,
     payload: Payload
 ) -> Result<HttpResponse> {
     let time_tracing = ElapsedTimeTracing::new("post_upload_file");
-    let file_uploader = FileUploader::get_with_settings(&settings);
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
         time_tracing.trace();
@@ -55,14 +53,12 @@ pub async fn post_upload_file(
 
 #[post("/api/file/{id}/upload/part/{index}")]
 pub async fn post_upload_part(
-    settings: web::Data<Settings>,
+    file_uploader: web::Data<AppFileUploader>,
     path: web::Path<(String, i64)>,
     payload: Payload,
-    request: HttpRequest
 ) -> Result<HttpResponse> {
     let time_tracing = ElapsedTimeTracing::new("post_upload_part");
     let (id, index) = path.into_inner();
-    let file_uploader = FileUploader::get_with_settings(&settings);
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
         time_tracing.trace();
@@ -92,10 +88,9 @@ fn handle_post_upload_file_error(err: FileUploadError) -> HttpResponse {
 
 #[post("/api/file/{id}/upload/ack")]
 pub async fn post_upload_ack(
-    settings: web::Data<Settings>,
+    appender: web::Data<AppFileAssembler>,
     id: web::Path<String>,
 ) -> HttpResponse {
-    let appender = FileAssembler::get_with_settings(&settings);
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
         return helper::invalid_uuid("id", id.to_string())
@@ -116,6 +111,7 @@ pub async fn post_upload_ack(
 
 #[cfg(test)]
 mod tests {
+    use crate::bootstrap::{test_services, test_services_with_pool};
     use super::*;
     use crate::config::{Settings, Upload};
     use crate::database::setup_database_connection;
@@ -125,8 +121,6 @@ mod tests {
     use actix_web::http::{Method, StatusCode};
     use actix_web::{http::header::ContentType, test, App};
     use serial_test::serial;
-    use std::io::Read;
-    use bytes::Bytes;
 
     #[actix_web::test]
     #[serial]
@@ -136,7 +130,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(post_upload_file)
         ).await;
 
@@ -159,7 +153,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(post_upload_file)
         ).await;
 
@@ -188,7 +182,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(post_upload_file)
         ).await;
 
@@ -214,7 +208,7 @@ mod tests {
     async fn test_post_file_404_not_found() {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(create_settings()))
+                .configure(test_services(&create_settings()))
                 .service(post_upload_file)
         ).await;
 
@@ -243,7 +237,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(post_upload_part)
         ).await;
 
@@ -268,7 +262,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(post_upload_part)
         ).await;
 
@@ -297,7 +291,7 @@ mod tests {
 
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(post_upload_part)
         ).await;
 
@@ -323,7 +317,7 @@ mod tests {
     async fn test_post_file_part_404_not_found() {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(create_settings()))
+                .configure(test_services(&create_settings()))
                 .service(post_upload_part)
         ).await;
 
