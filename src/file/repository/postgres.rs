@@ -30,8 +30,8 @@ use crate::schema::file_uploads;
 use crate::tracing::ElapsedTimeTracing;
 
 use super::{
-    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
-    FileUploadRepositoryError, FileUploadWriteRepository,
+    CleanupCandidates, ExpirationCleanupCandidateReader, FileUploadExpirationReader,
+    FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository,
 };
 
 const EXPIRATION_CLEANUP_BATCH_SIZE: usize = 100;
@@ -48,7 +48,12 @@ impl PostgresFileUploadRepository {
 
     /// Connects to an existing database without applying schema migrations.
     pub fn connect_existing(settings: &Settings) -> Result<Self, FileUploadRepositoryError> {
-        Ok(Self::new(build_database_pool(settings)?))
+        let database = settings.database.as_ref().ok_or_else(|| {
+            FileUploadRepositoryError::IO(
+                "Configure PostgreSQL before copying upload metadata".into(),
+            )
+        })?;
+        Ok(Self::new(build_database_pool(database)?))
     }
 
     /// Visits every upload once, reading the PostgreSQL result one row at a time.
@@ -151,19 +156,14 @@ impl FileUploadExpirationReader for PostgresFileUploadRepository {
 }
 
 impl ExpirationCleanupCandidateReader for PostgresFileUploadRepository {
-    fn cleanup_candidates(
-        &self,
-    ) -> Result<
-        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
-        FileUploadRepositoryError,
-    > {
+    fn cleanup_candidates(&self) -> Result<CleanupCandidates<'_>, FileUploadRepositoryError> {
         let cutoff = chrono::Utc::now().naive_utc();
         let mut batch = self.load_cleanup_batch(cutoff, None)?.into_iter();
         let mut more = batch.len() == EXPIRATION_CLEANUP_BATCH_SIZE;
         let mut cursor = None;
 
         // Release the connection between batches while the job throttles deletions.
-        Ok(std::iter::from_fn(move || {
+        Ok(Box::new(std::iter::from_fn(move || {
             loop {
                 if let Some(record) = batch.next() {
                     cursor = record.expires_at.map(|expires_at| (expires_at, record.id));
@@ -185,7 +185,7 @@ impl ExpirationCleanupCandidateReader for PostgresFileUploadRepository {
                     }
                 }
             }
-        }))
+        })))
     }
 }
 

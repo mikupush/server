@@ -23,8 +23,8 @@ use uuid::Uuid;
 use crate::file::FileUpload;
 
 use super::{
-    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
-    FileUploadRepositoryError, FileUploadWriteRepository,
+    CleanupCandidates, ExpirationCleanupCandidateReader, FileUploadExpirationReader,
+    FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository,
 };
 
 #[derive(Debug, Clone)]
@@ -65,12 +65,7 @@ impl FileUploadExpirationReader for InMemoryFileUploadRepository {
 }
 
 impl ExpirationCleanupCandidateReader for InMemoryFileUploadRepository {
-    fn cleanup_candidates(
-        &self,
-    ) -> Result<
-        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
-        FileUploadRepositoryError,
-    > {
+    fn cleanup_candidates(&self) -> Result<CleanupCandidates<'_>, FileUploadRepositoryError> {
         let items = self.file_uploads.lock().unwrap();
         let now = chrono::Utc::now().naive_utc();
         let mut expired: Vec<_> = items
@@ -79,7 +74,7 @@ impl ExpirationCleanupCandidateReader for InMemoryFileUploadRepository {
             .cloned()
             .collect();
         expired.sort_by_key(|file| (file.expires_at, file.id));
-        Ok(expired.into_iter().map(Ok))
+        Ok(Box::new(expired.into_iter().map(Ok)))
     }
 }
 

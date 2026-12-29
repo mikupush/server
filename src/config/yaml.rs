@@ -141,12 +141,23 @@ pub struct YamlSettings {
     pub server: YamlServer,
     #[serde(default)]
     pub log: YamlLoggingConfig,
-    #[serde(default)]
-    pub database: YamlDataBase,
+    #[serde(default, deserialize_with = "database_section")]
+    pub database: Option<YamlDataBase>,
     #[serde(default)]
     pub upload: YamlUpload,
     #[serde(default)]
     pub debug: YamlDebug,
+}
+
+// An explicit null must not silently switch a PostgreSQL deployment to local storage.
+fn database_section<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<YamlDataBase>, D::Error> {
+    let database = Option::<YamlDataBase>::deserialize(deserializer)?;
+    if database.is_none() {
+        return Err(serde::de::Error::custom("database must be a mapping"));
+    }
+    Ok(database)
 }
 
 impl YamlSettings {
@@ -183,7 +194,7 @@ impl Default for YamlSettings {
         Self {
             server: YamlServer::default(),
             log: YamlLoggingConfig::default(),
-            database: YamlDataBase::default(),
+            database: None,
             upload: YamlUpload::default(),
             debug: YamlDebug::default(),
         }

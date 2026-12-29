@@ -22,13 +22,9 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::config::Settings;
-use crate::file::lock::{ChunkedReaderLocker, InMemoryChunkedReaderLocker};
-use crate::file::{
-    CachedPostgresFileUploadRepository, FileUploadReadRepository, FileUploadRepositoryError,
-    FileUploadWriteRepository,
-};
+use crate::file::lock::ChunkedReaderLocker;
+use crate::file::{FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository};
 use crate::storage::{
-    FileSystemObjectStorageRemover,
     ObjectStorageAppendError, ObjectStorageAppender, ObjectStorageReader, ObjectStorageRemoveError,
     ObjectStorageRemover,
 };
@@ -468,17 +464,11 @@ impl PartCleanupDispatcher for FileSystemPartCleanupQueue {
     }
 }
 
-pub type FileSystemPartCleanupWorker = PartCleanupWorker<
-    FileSystemObjectStorageRemover,
-    CachedPostgresFileUploadRepository,
-    InMemoryChunkedReaderLocker,
-    FileSystemPartCleanupQueue,
->;
-
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
     use crate::file::{FileUpload, InMemoryFileUploadRepository};
+    use crate::storage::FileSystemObjectStorageRemover;
     use std::collections::HashMap;
 
     #[test]

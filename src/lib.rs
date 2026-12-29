@@ -37,7 +37,7 @@ mod tracing;
 
 pub use config::Settings;
 pub use file::{
-    ExpirationCleanupCandidateReader, FileSystemFileUploadRepository, FileUpload,
+    CleanupCandidates, ExpirationCleanupCandidateReader, FileSystemFileUploadRepository, FileUpload,
     FileUploadExpirationReader, FileUploadReadRepository, FileUploadRepositoryError,
     FileUploadWriteRepository, PostgresFileUploadRepository,
 };
@@ -52,7 +52,7 @@ pub async fn serve(settings: Settings) -> std::io::Result<()> {
     // logging config
     let _guard = configure_logging(&settings);
 
-    let services = bootstrap::start(&settings);
+    let services = bootstrap::start(&settings)?;
 
     HttpServer::new(move || {
         App::new()

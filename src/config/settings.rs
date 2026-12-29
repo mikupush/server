@@ -32,37 +32,38 @@ pub struct DataBase {
 
 impl DataBase {
     pub fn from(yaml: YamlSettings, env: EnvSettings) -> Self {
+        let database = yaml.database.unwrap_or_default();
         let default = Self::default();
 
         Self {
             host: env
                 .database
                 .host
-                .or_else(|| log_yaml_config("database.host", yaml.database.host))
+                .or_else(|| log_yaml_config("database.host", database.host))
                 .or_else(|| log_default_config("database.host", Some(default.host)))
                 .unwrap(),
             port: env
                 .database
                 .port
-                .or_else(|| log_yaml_config("database.port", yaml.database.port))
+                .or_else(|| log_yaml_config("database.port", database.port))
                 .or_else(|| log_default_config("database.port", Some(default.port)))
                 .unwrap(),
             database: env
                 .database
                 .database
-                .or_else(|| log_yaml_config("database.database", yaml.database.database))
+                .or_else(|| log_yaml_config("database.database", database.database))
                 .or_else(|| log_default_config("database.database", Some(default.database)))
                 .unwrap(),
             user: env
                 .database
                 .user
-                .or_else(|| log_yaml_config("database.user", yaml.database.user))
+                .or_else(|| log_yaml_config("database.user", database.user))
                 .or_else(|| log_default_config("database.user", Some(default.user)))
                 .unwrap(),
             password: env
                 .database
                 .password
-                .or_else(|| log_yaml_config_secret("database.password", yaml.database.password))
+                .or_else(|| log_yaml_config_secret("database.password", database.password))
                 .or_else(|| log_default_config_secret("database.password", Some(default.password)))
                 .unwrap(),
         }
@@ -359,7 +360,7 @@ impl Default for Debug {
 pub struct Settings {
     pub server: Server,
     pub log: LoggingConfig,
-    pub database: DataBase,
+    pub database: Option<DataBase>,
     pub upload: Upload,
     pub debug: Debug,
 }
@@ -420,7 +421,7 @@ impl Settings {
         Self {
             server,
             log,
-            database,
+            database: Some(database),
             upload,
             debug,
         }
@@ -430,7 +431,8 @@ impl Settings {
         Self {
             server: Server::from(yaml.clone(), env.clone()),
             log: LoggingConfig::from(yaml.clone(), env.clone()),
-            database: DataBase::from(yaml.clone(), env.clone()),
+            database: (yaml.database.is_some() || env.database.is_configured())
+                .then(|| DataBase::from(yaml.clone(), env.clone())),
             upload: Upload::from(yaml.clone(), env.clone()),
             debug: Debug::from(yaml, env),
         }
@@ -484,7 +486,7 @@ impl Default for Settings {
         Settings {
             server: Server::default(),
             log: LoggingConfig::default(),
-            database: DataBase::default(),
+            database: None,
             upload: Upload::default(),
             debug: Debug::default(),
         }
@@ -555,7 +557,10 @@ mod tests {
         env.database.host = Some("env-db-host".to_string());
 
         let mut yaml = YamlSettings::default();
-        yaml.database.host = Some("yaml-db-host".to_string());
+        yaml.database = Some(crate::config::yaml::YamlDataBase {
+            host: Some("yaml-db-host".to_string()),
+            ..Default::default()
+        });
 
         // Env > Yaml
         let db = DataBase::from(yaml.clone(), env.clone());
@@ -572,8 +577,27 @@ mod tests {
         let db = DataBase::from(yaml.clone(), env_empty.clone());
         assert_eq!(db.host, "yaml-db-host");
 
-        // Default
         let yaml_empty = YamlSettings::default();
+        assert!(
+            Settings::from(yaml_empty.clone(), env_empty.clone())
+                .database
+                .is_none()
+        );
+        assert_eq!(
+            Settings::from(yaml_empty.clone(), env)
+                .database
+                .unwrap()
+                .host,
+            "env-db-host"
+        );
+        let explicit = serde_yaml::from_str("database: {}").unwrap();
+        assert!(
+            Settings::from(explicit, env_empty.clone())
+                .database
+                .is_some()
+        );
+        assert!(serde_yaml::from_str::<YamlSettings>("database: null").is_err());
+
         let db = DataBase::from(yaml_empty, env_empty);
         assert_eq!(db.host, "localhost");
     }

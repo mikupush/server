@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::Settings;
-use crate::database::DatabaseHealthCheck;
+use crate::database::StorageHealthCheck;
 use actix_web::http::header::HeaderValue;
 use actix_web::{get, web, HttpRequest, HttpResponse, head};
 use serde::Deserialize;
@@ -34,7 +34,7 @@ struct Options {
 
 #[get("/health")]
 pub async fn get_health(
-    health: web::Data<DatabaseHealthCheck>,
+    health: web::Data<StorageHealthCheck>,
     settings: web::Data<Settings>,
     request: HttpRequest,
     options: web::Query<Options>,
@@ -58,7 +58,7 @@ pub async fn get_health(
 
 #[head("/health")]
 pub async fn head_health(
-    health: web::Data<DatabaseHealthCheck>,
+    health: web::Data<StorageHealthCheck>,
 ) -> HttpResponse {
     let time_tracing = ElapsedTimeTracing::new("health");
 
@@ -110,7 +110,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -131,7 +131,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -153,7 +153,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -174,7 +174,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -195,7 +195,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -216,7 +216,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(DatabaseHealthCheck::new(pool)))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(head_health)
         ).await;

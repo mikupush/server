@@ -28,6 +28,14 @@ pub struct EnvDataBase {
 }
 
 impl EnvDataBase {
+    pub fn is_configured(&self) -> bool {
+        self.host.is_some()
+            || self.port.is_some()
+            || self.database.is_some()
+            || self.user.is_some()
+            || self.password.is_some()
+    }
+
     pub fn load() -> Self {
         Self {
             host: env("MIKU_PUSH_DATABASE_HOST"),

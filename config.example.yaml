@@ -61,30 +61,29 @@ log:
   # Default value if not specified: false
   json: false
 
-# Database configuration (PostgresSQL)
-# Note: the effective URL is built as
-#   postgresql://<user>:<password>@<host>:<port>/<database>
-database:
-  # Hostname or IP of the PostgreSQL server.
-  # Alternatively, you can use MIKU_PUSH_DATABASE_HOST environment variable to override this value.
-  # Default value: localhost
-  host: localhost
-  # Port of the PostgreSQL server.
-  # Alternatively, you can use MIKU_PUSH_DATABASE_PORT environment variable to override this value.
-  # Default value: 5432
-  port: 5432
-  # Name of the database to connect to.
-  # Alternatively, you can use MIKU_PUSH_DATABASE_NAME environment variable to override this value.
-  # Default value: postgres
-  database: postgres
-  # Database user.
-  # Alternatively, you can use MIKU_PUSH_DATABASE_USER environment variable to override this value.
-  # Default value: postgres
-  user: postgres
-  # Database user password.
-  # Alternatively, you can use MIKU_PUSH_DATABASE_PASSWORD environment variable to override this value.
-  # Default value: postgres
-  password: postgres
+# Omit database and unset MIKU_PUSH_DATABASE_* to store metadata.json on disk.
+# Uncomment this block or set database: {} to use PostgreSQL.
+# database:
+#   # Hostname or IP of the PostgreSQL server.
+#   # Alternatively, you can use MIKU_PUSH_DATABASE_HOST environment variable to override this value.
+#   # Default value: localhost
+#   host: localhost
+#   # Port of the PostgreSQL server.
+#   # Alternatively, you can use MIKU_PUSH_DATABASE_PORT environment variable to override this value.
+#   # Default value: 5432
+#   port: 5432
+#   # Name of the database to connect to.
+#   # Alternatively, you can use MIKU_PUSH_DATABASE_NAME environment variable to override this value.
+#   # Default value: postgres
+#   database: postgres
+#   # Database user.
+#   # Alternatively, you can use MIKU_PUSH_DATABASE_USER environment variable to override this value.
+#   # Default value: postgres
+#   user: postgres
+#   # Database user password.
+#   # Alternatively, you can use MIKU_PUSH_DATABASE_PASSWORD environment variable to override this value.
+#   # Default value: postgres
+#   password: postgres
 
 # File upload configuration
 upload:

@@ -1,16 +1,16 @@
 use actix_web::web;
 
 use super::Resources;
-use super::repositories::Repository;
+use super::repositories::{Repository, Source};
 use crate::Settings;
 use crate::cache::MokaCache;
 use crate::clock::SystemClock;
-use crate::database::{DatabaseHealthCheck, DbPool};
+use crate::database::StorageHealthCheck;
 use crate::file::chunk_size::InMemoryChunkedUploadSizeAccumulator;
 use crate::file::lock::InMemoryChunkedReaderLocker;
 use crate::file::{
     FileAssembler, FileDeleter, FileInfoFinder, FileReader, FileRegister, FileSizeLimiter,
-    FileStatusFinder, FileSystemPartCleanupQueue, FileUploader, PostgresFileUploadRepository,
+    FileStatusFinder, FileSystemPartCleanupQueue, FileUploader,
 };
 use crate::routes::ServerIconCache;
 use crate::storage::{
@@ -33,7 +33,7 @@ pub(crate) type AppFileAssembler = FileAssembler<
 pub(crate) type AppFileInfoFinder =
     FileInfoFinder<Repository, FileSystemObjectStorageCounter, MokaCache>;
 
-pub(crate) type AppFileStatusFinder = FileStatusFinder<PostgresFileUploadRepository, SystemClock>;
+pub(crate) type AppFileStatusFinder = FileStatusFinder<Source, SystemClock>;
 
 pub(crate) type AppFileReader =
     FileReader<Repository, FileSystemObjectStorageReader, InMemoryChunkedReaderLocker>;
@@ -44,7 +44,7 @@ pub(crate) type AppFileDeleter =
 #[derive(Clone)]
 pub(crate) struct Services {
     pub(super) settings: web::Data<Settings>,
-    health: web::Data<DatabaseHealthCheck>,
+    health: web::Data<StorageHealthCheck>,
     icons: web::Data<ServerIconCache>,
     astro: web::Data<reqwest::Client>,
 
@@ -60,13 +60,17 @@ pub(crate) struct Services {
 }
 
 impl Services {
-    pub(super) fn new(settings: &Settings, pool: DbPool, resources: &Resources) -> Self {
+    pub(super) fn new(
+        settings: &Settings,
+        health: StorageHealthCheck,
+        resources: &Resources,
+    ) -> Self {
         let repository = &resources.repositories.uploads;
         let limiter = FileSizeLimiter::new(settings);
 
         Self {
             settings: web::Data::new(settings.clone()),
-            health: web::Data::new(DatabaseHealthCheck::new(pool)),
+            health: web::Data::new(health),
             icons: web::Data::new(ServerIconCache::default()),
             astro: web::Data::new(reqwest::Client::new()),
 
@@ -98,7 +102,7 @@ impl Services {
                 settings,
             )),
             status: web::Data::new(FileStatusFinder::new(
-                resources.repositories.postgres.clone(),
+                resources.repositories.source.clone(),
                 SystemClock,
             )),
             reader: web::Data::new(FileReader::new(

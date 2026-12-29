@@ -3,7 +3,7 @@ mod repositories;
 mod services;
 
 use crate::Settings;
-use crate::database::{DbPool, setup_database_connection};
+use crate::database::StorageHealthCheck;
 use crate::file::FileSystemPartCleanupQueue;
 use crate::file::lock::InMemoryChunkedReaderLocker;
 use repositories::Repositories;
@@ -16,26 +16,29 @@ struct Resources {
 }
 
 impl Resources {
-    fn new(settings: &Settings, pool: &DbPool) -> Self {
+    fn new(settings: &Settings, repositories: Repositories) -> Self {
         Self {
-            repositories: Repositories::new(pool),
+            repositories,
             locks: InMemoryChunkedReaderLocker::new(),
             queue: FileSystemPartCleanupQueue::from_settings(settings),
         }
     }
 }
 
-fn build(settings: &Settings, pool: DbPool) -> (Services, Resources) {
-    let resources = Resources::new(settings, &pool);
-    let services = Services::new(settings, pool, &resources);
+fn build_services(
+    settings: &Settings,
+    (repositories, health): (Repositories, StorageHealthCheck),
+) -> (Services, Resources) {
+    let resources = Resources::new(settings, repositories);
+    let services = Services::new(settings, health, &resources);
     (services, resources)
 }
 
-pub(crate) fn start(settings: &Settings) -> Services {
-    let pool = setup_database_connection(settings);
-    let (services, resources) = build(settings, pool);
+pub(crate) fn start(settings: &Settings) -> std::io::Result<Services> {
+    let repositories = Repositories::from_settings(settings)?;
+    let (services, resources) = build_services(settings, repositories);
     jobs::start(settings, resources, &services.deleter);
-    services
+    Ok(services)
 }
 
 #[cfg(test)]

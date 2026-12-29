@@ -25,7 +25,7 @@ use crate::file::FileUpload;
 
 use super::{
     FileUploadCacheCoordinator, FileUploadReadRepository, FileUploadRepositoryError,
-    FileUploadWriteRepository, PostgresFileUploadRepository,
+    FileUploadWriteRepository,
 };
 
 const FILE_UPLOAD_CACHE_TTL: Duration = Duration::from_secs(15);
@@ -144,11 +144,15 @@ where
     }
 }
 
+#[cfg(test)]
+use super::PostgresFileUploadRepository;
+
+#[cfg(test)]
 pub type CachedPostgresFileUploadRepository =
     CachedFileUploadRepository<PostgresFileUploadRepository, FileUploadMokaCacheRepository>;
 
+#[cfg(test)]
 impl CachedPostgresFileUploadRepository {
-    #[cfg(test)]
     pub fn for_integration(pool: &crate::database::DbPool) -> Self {
         Self::new(
             PostgresFileUploadRepository::new(pool.clone()),

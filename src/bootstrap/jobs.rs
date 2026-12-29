@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{AppFileDeleter, Resources};
 use crate::Settings;
-use crate::file::{AssembledFilePartsCleaner, FileSystemPartCleanupWorker};
+use crate::file::{AssembledFilePartsCleaner, PartCleanupWorker};
 use crate::jobs::ExpirationCleanupJob;
 use crate::storage::FileSystemObjectStorageRemover;
 
@@ -19,10 +19,10 @@ pub(super) fn start(settings: &Settings, resources: Resources, deleter: &AppFile
         repositories.uploads,
         settings,
     );
-    FileSystemPartCleanupWorker::new(cleaner, locks, queue).start();
+    PartCleanupWorker::new(cleaner, locks, queue).start();
 
     if settings.upload.expires_in_seconds.is_some() {
         let interval = Duration::from_secs(settings.upload.expiration_cleanup_interval_seconds);
-        ExpirationCleanupJob::new(repositories.postgres, deleter.clone()).start(interval);
+        ExpirationCleanupJob::new(repositories.source, deleter.clone()).start(interval);
     }
 }

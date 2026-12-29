@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::fmt::{self, Display};
+use std::sync::Arc;
 
 use chrono::NaiveDateTime;
 use uuid::Uuid;
@@ -66,13 +67,42 @@ pub trait FileUploadExpirationReader {
     ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError>;
 }
 
+pub type CleanupCandidates<'a> =
+    Box<dyn Iterator<Item = Result<FileUpload, FileUploadRepositoryError>> + 'a>;
+
 pub trait ExpirationCleanupCandidateReader {
     /// Iterates over cleanup candidates with an expiration date. An adapter may narrow the
     /// candidates to those already due. Recoverable scan errors are emitted as individual items.
-    fn cleanup_candidates(
+    fn cleanup_candidates(&self) -> Result<CleanupCandidates<'_>, FileUploadRepositoryError>;
+}
+
+impl<T: FileUploadReadRepository + ?Sized> FileUploadReadRepository for Arc<T> {
+    fn find_by_id(&self, id: &Uuid) -> Result<Option<FileUpload>, FileUploadRepositoryError> {
+        self.as_ref().find_by_id(id)
+    }
+}
+
+impl<T: FileUploadWriteRepository + ?Sized> FileUploadWriteRepository for Arc<T> {
+    fn save(&self, upload: &FileUpload) -> Result<(), FileUploadRepositoryError> {
+        self.as_ref().save(upload)
+    }
+
+    fn delete(&self, id: &Uuid) -> Result<(), FileUploadRepositoryError> {
+        self.as_ref().delete(id)
+    }
+}
+
+impl<T: FileUploadExpirationReader + ?Sized> FileUploadExpirationReader for Arc<T> {
+    fn find_expirations(
         &self,
-    ) -> Result<
-        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
-        FileUploadRepositoryError,
-    >;
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, Option<NaiveDateTime>>, FileUploadRepositoryError> {
+        self.as_ref().find_expirations(ids)
+    }
+}
+
+impl<T: ExpirationCleanupCandidateReader + ?Sized> ExpirationCleanupCandidateReader for Arc<T> {
+    fn cleanup_candidates(&self) -> Result<CleanupCandidates<'_>, FileUploadRepositoryError> {
+        self.as_ref().cleanup_candidates()
+    }
 }

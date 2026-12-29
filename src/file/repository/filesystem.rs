@@ -32,8 +32,8 @@ use crate::storage::{
 };
 
 use super::{
-    ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
-    FileUploadRepositoryError, FileUploadWriteRepository,
+    CleanupCandidates, ExpirationCleanupCandidateReader, FileUploadExpirationReader,
+    FileUploadReadRepository, FileUploadRepositoryError, FileUploadWriteRepository,
 };
 
 const METADATA_FILENAME: &str = "metadata.json";
@@ -143,12 +143,7 @@ impl<R: ObjectStorageReader, W> FileUploadExpirationReader
 impl<R: ObjectStorageReader, W> ExpirationCleanupCandidateReader
     for FileSystemFileUploadRepository<R, W>
 {
-    fn cleanup_candidates(
-        &self,
-    ) -> Result<
-        impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
-        FileUploadRepositoryError,
-    > {
+    fn cleanup_candidates(&self) -> Result<CleanupCandidates<'_>, FileUploadRepositoryError> {
         let root = Path::new(&self.settings.upload.directory);
         let entries = WalkDir::new(root).min_depth(1).max_depth(1);
         let candidates = entries.into_iter().filter_map(move |entry| match entry {
@@ -166,7 +161,7 @@ impl<R: ObjectStorageReader, W> ExpirationCleanupCandidateReader
             }
         });
 
-        Ok(candidates)
+        Ok(Box::new(candidates))
     }
 }
 

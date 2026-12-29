@@ -65,30 +65,25 @@ pub async fn post_files_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::SystemClock;
+    use crate::file::InMemoryFileUploadRepository;
     use crate::routes::json_error_handler;
     use actix_web::http::StatusCode;
     use actix_web::{App, test};
-    use diesel::PgConnection;
-    use diesel::r2d2::ConnectionManager;
     use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
-    fn idle_finder() -> web::Data<AppFileStatusFinder> {
-        use crate::clock::SystemClock;
-        use crate::database::DbPool;
-        use crate::file::PostgresFileUploadRepository;
-        let manager = ConnectionManager::<PgConnection>::new("postgresql://localhost/mikupush");
-        let pool = DbPool::builder().min_idle(Some(0)).build_unchecked(manager);
-        web::Data::new(AppFileStatusFinder::new(
-            PostgresFileUploadRepository::new(pool),
-            SystemClock,
-        ))
+    fn create_finder() -> web::Data<AppFileStatusFinder> {
+        let repository = InMemoryFileUploadRepository::new(HashMap::new());
+        web::Data::new(AppFileStatusFinder::new(Arc::new(repository), SystemClock))
     }
 
     #[actix_web::test]
     async fn rejects_invalid_batches_with_bad_request() {
         let app = test::init_service(
             App::new()
-                .app_data(idle_finder())
+                .app_data(create_finder())
                 .app_data(web::JsonConfig::default().error_handler(json_error_handler))
                 .service(post_files_status),
         )
@@ -116,7 +111,7 @@ mod tests {
     async fn returns_an_empty_result_for_an_empty_batch() {
         let app = test::init_service(
             App::new()
-                .app_data(idle_finder())
+                .app_data(create_finder())
                 .service(post_files_status),
         )
         .await;
@@ -129,5 +124,25 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = test::read_body_json(response).await;
         assert_eq!(body, json!({"files": []}));
+    }
+
+    #[actix_web::test]
+    async fn reports_unknown_upload_as_not_found() {
+        let app = test::init_service(
+            App::new()
+                .app_data(create_finder())
+                .service(post_files_status),
+        )
+        .await;
+        let id = Uuid::new_v4();
+        let request = test::TestRequest::post()
+            .uri("/api/files/status")
+            .set_json(json!({"files": [id]}))
+            .to_request();
+
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(body, json!({"files": [{"id": id, "status": "not_found"}]}));
     }
 }
