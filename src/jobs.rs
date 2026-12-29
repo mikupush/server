@@ -14,71 +14,101 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
 use crate::file::FileDeleter;
 use crate::file::{
     ExpirationCleanupCandidateReader, FileUploadReadRepository, FileUploadWriteRepository,
-    PostgresFileUploadRepository,
 };
 use crate::storage::ObjectStorageRemover;
 use std::thread;
 use std::time::Duration;
 use tracing::{debug, error, info};
 
-pub fn start_cleanup_expired_files(settings: Settings) {
-    if settings.upload.expires_in_seconds.is_none() {
-        return;
-    }
+const EXPIRATION_DELETE_DELAY_MS: u64 = 100;
 
-    info!(
-        "launching file cleanup job every {} seconds",
-        settings.upload.expiration_cleanup_interval_seconds
-    );
-
-    thread::spawn(move || {
-        debug!("expired file cleanup job started");
-
-        loop {
-            let repository = PostgresFileUploadRepository::get_with_settings(&settings);
-            let deleter = FileDeleter::get_with_settings(&settings);
-
-            cleanup_expired_files(repository, deleter);
-            thread::sleep(Duration::from_secs(
-                settings.upload.expiration_cleanup_interval_seconds,
-            ));
-        }
-    });
+pub(crate) struct ExpirationCleanupJob<Candidates, Reader, Writer, Remover> {
+    candidate_reader: Candidates,
+    deleter: FileDeleter<Reader, Writer, Remover>,
 }
 
-pub fn cleanup_expired_files<ER, FR, OSR>(repository: ER, deleter: FileDeleter<FR, OSR>)
+impl<Candidates, Reader, Writer, Remover> ExpirationCleanupJob<Candidates, Reader, Writer, Remover>
 where
-    ER: ExpirationCleanupCandidateReader,
-    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
-    OSR: ObjectStorageRemover + Clone,
+    Candidates: ExpirationCleanupCandidateReader,
+    Reader: FileUploadReadRepository,
+    Writer: FileUploadWriteRepository,
+    Remover: ObjectStorageRemover,
 {
-    info!("starting cleanup of expired files");
-    let candidates = match repository.cleanup_candidates() {
-        Ok(candidates) => candidates,
-        Err(e) => {
-            error!("failed to fetch expired files: {:?}", e);
-            return;
+    pub(crate) fn new(
+        candidate_reader: Candidates,
+        deleter: FileDeleter<Reader, Writer, Remover>,
+    ) -> Self {
+        Self {
+            candidate_reader,
+            deleter,
         }
-    };
-
-    for candidate in candidates {
-        match candidate {
-            Ok(file) if file.is_expired_at(chrono::Utc::now().naive_utc()) => {
-                match deleter.delete_if_expired(file.id) {
-                    Ok(true) => debug!("deleted expired file: {}", file.id),
-                    Ok(false) => debug!("expired cleanup candidate no longer applies: {}", file.id),
-                    Err(error) => error!("failed to delete expired file {}: {error:?}", file.id),
-                }
-            }
-            Ok(_) => {}
-            Err(error) => error!("failed to read expired cleanup candidate: {error}"),
-        }
-        thread::sleep(Duration::from_millis(100));
     }
 
-    info!("finished cleanup of expired files");
+    pub(crate) fn start(self, interval: Duration)
+    where
+        Self: Send + 'static,
+    {
+        info!(
+            "launching file cleanup job with {} seconds between scans",
+            interval.as_secs()
+        );
+
+        thread::spawn(move || {
+            loop {
+                self.run_once();
+                thread::sleep(interval);
+            }
+        });
+    }
+
+    pub(crate) fn run_once(&self) {
+        info!("starting cleanup of expired files");
+        let candidates = match self.candidate_reader.cleanup_candidates() {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                error!("failed to fetch expired files: {error}");
+                return;
+            }
+        };
+
+        for candidate in candidates {
+            let file = match candidate {
+                Ok(file) => file,
+                Err(error) => {
+                    error!("failed to read expired cleanup candidate: {error}");
+                    thread::sleep(Duration::from_millis(EXPIRATION_DELETE_DELAY_MS));
+                    continue;
+                }
+            };
+
+            if !file.is_expired_at(chrono::Utc::now().naive_utc()) {
+                thread::sleep(Duration::from_millis(EXPIRATION_DELETE_DELAY_MS));
+                continue;
+            }
+
+            let result = self.deleter.delete_if_expired(file.id);
+
+            let is_deleted = match result {
+                Ok(is_deleted) => is_deleted,
+                Err(error) => {
+                    error!("failed to delete expired file {}: {error:?}", file.id);
+                    thread::sleep(Duration::from_millis(EXPIRATION_DELETE_DELAY_MS));
+                    continue;
+                }
+            };
+
+            if is_deleted {
+                debug!("deleted expired file: {}", file.id)
+            } else {
+                debug!("expired cleanup candidate no longer applies: {}", file.id);
+            }
+
+            thread::sleep(Duration::from_millis(EXPIRATION_DELETE_DELAY_MS));
+        }
+
+        info!("finished cleanup of expired files");
+    }
 }

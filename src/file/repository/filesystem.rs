@@ -264,24 +264,53 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_consumes_the_iterated_metadata() {
+    fn cleanup_removes_only_expired_uploads_from_disk() {
         use crate::file::FileDeleter;
+        use crate::jobs::ExpirationCleanupJob;
         use crate::storage::FileSystemObjectStorageRemover;
 
         let directory = TestDirectory::new();
         let repository = FileSystemFileUploadRepository::new(&directory.settings);
         let mut expired = sample_upload();
         expired.expires_at = Some(expired.uploaded_at - chrono::Duration::days(1));
-        repository.save(&expired).unwrap();
+        let mut active = sample_upload();
+        active.expires_at = Some(active.uploaded_at + chrono::Duration::days(1));
+        let permanent = sample_upload();
+        let mut content_paths = Vec::new();
+        for upload in [&expired, &active, &permanent] {
+            repository.save(upload).unwrap();
+            let content_directory = upload.content_directory(&directory.settings).unwrap();
+            fs::create_dir(&content_directory).unwrap();
+            let content = content_directory.join(&upload.name);
+            fs::write(&content, b"upload contents").unwrap();
+            content_paths.push(content);
+        }
+
+        let read_only_repository = FileSystemFileUploadRepository::with_storage(
+            &directory.settings,
+            FileSystemObjectStorageReader::new(),
+            (),
+        );
         let deleter = FileDeleter::new(
+            read_only_repository.clone(),
             repository.clone(),
             FileSystemObjectStorageRemover::new(),
             &directory.settings,
         );
-
-        crate::jobs::cleanup_expired_files(repository.clone(), deleter);
+        let job = ExpirationCleanupJob::new(read_only_repository, deleter);
+        job.run_once();
+        job.run_once();
 
         assert_eq!(repository.find_by_id(&expired.id).unwrap(), None);
+        assert!(!content_paths[0].exists());
+        assert_eq!(repository.find_by_id(&active.id).unwrap(), Some(active));
+        assert_eq!(
+            repository.find_by_id(&permanent.id).unwrap(),
+            Some(permanent)
+        );
+        for path in &content_paths[1..] {
+            assert_eq!(fs::read(path).unwrap(), b"upload contents");
+        }
     }
 
     #[test]

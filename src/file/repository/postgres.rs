@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use chrono::NaiveDateTime;
 use diesel::pg::PgRowByRowLoadingMode;
 use diesel::result::Error as DieselError;
-use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
+use diesel::{BoolExpressionMethods, ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use r2d2::Error as PoolError;
 use uuid::Uuid;
 
@@ -33,6 +33,8 @@ use super::{
     ExpirationCleanupCandidateReader, FileUploadExpirationReader, FileUploadReadRepository,
     FileUploadRepositoryError, FileUploadWriteRepository,
 };
+
+const EXPIRATION_CLEANUP_BATCH_SIZE: usize = 100;
 
 #[derive(Debug, Clone)]
 pub struct PostgresFileUploadRepository {
@@ -78,6 +80,34 @@ impl PostgresFileUploadRepository {
         }
 
         Ok(())
+    }
+
+    fn load_cleanup_batch(
+        &self,
+        cutoff: NaiveDateTime,
+        after: Option<(NaiveDateTime, Uuid)>,
+    ) -> Result<Vec<FileUploadModel>, FileUploadRepositoryError> {
+        let trace_time = ElapsedTimeTracing::new("postgres_find_expired_files");
+        let mut connection = self.db_pool.get()?;
+        let mut query = file_uploads::table
+            .filter(file_uploads::expires_at.le(cutoff))
+            .order((file_uploads::expires_at.asc(), file_uploads::id.asc()))
+            .limit(EXPIRATION_CLEANUP_BATCH_SIZE as i64)
+            .into_boxed();
+
+        if let Some((expires_at, id)) = after {
+            query = query
+                .filter(file_uploads::expires_at.ge(expires_at))
+                .filter(
+                    file_uploads::expires_at
+                        .gt(expires_at)
+                        .or(file_uploads::id.gt(id)),
+                );
+        }
+
+        let records = query.load(&mut connection)?;
+        trace_time.trace();
+        Ok(records)
     }
 }
 
@@ -131,19 +161,35 @@ impl ExpirationCleanupCandidateReader for PostgresFileUploadRepository {
         impl Iterator<Item = Result<FileUpload, FileUploadRepositoryError>>,
         FileUploadRepositoryError,
     > {
-        let trace_time = ElapsedTimeTracing::new("postgres_find_expired_files");
-        let mut connection = self.db_pool.get()?;
-        let now = chrono::Utc::now().naive_utc();
+        let cutoff = chrono::Utc::now().naive_utc();
+        let mut batch = self.load_cleanup_batch(cutoff, None)?.into_iter();
+        let mut more = batch.len() == EXPIRATION_CLEANUP_BATCH_SIZE;
+        let mut cursor = None;
 
-        let records: Vec<FileUploadModel> = file_uploads::table
-            .filter(file_uploads::expires_at.le(now))
-            .order((file_uploads::expires_at.asc(), file_uploads::id.asc()))
-            .load(&mut connection)?;
+        // Release the connection between batches while the job throttles deletions.
+        Ok(std::iter::from_fn(move || {
+            loop {
+                if let Some(record) = batch.next() {
+                    cursor = record.expires_at.map(|expires_at| (expires_at, record.id));
+                    return Some(Ok(FileUpload::from(record)));
+                }
 
-        trace_time.trace();
-        Ok(records
-            .into_iter()
-            .map(|record| Ok(FileUpload::from(record))))
+                if !more {
+                    return None;
+                }
+
+                match self.load_cleanup_batch(cutoff, cursor) {
+                    Ok(records) => {
+                        more = records.len() == EXPIRATION_CLEANUP_BATCH_SIZE;
+                        batch = records.into_iter();
+                    }
+                    Err(error) => {
+                        more = false;
+                        return Some(Err(error));
+                    }
+                }
+            }
+        }))
     }
 }
 
@@ -183,12 +229,22 @@ mod tests {
 
     #[test]
     #[serial]
-    fn postgres_find_expired_returns_only_expired_uploads_in_expiration_order() {
+    fn postgres_cleanup_pages_in_expiration_order_while_removing_candidates() {
         let pool = setup_database_connection(&Settings::load(None));
         let repository = PostgresFileUploadRepository::new(pool);
-        let uploads = uploads_with_different_expirations();
-        let [newest, _, oldest, _] = &uploads;
-        let expected = vec![oldest.id, newest.id];
+        let [newest, active, oldest, permanent] = uploads_with_different_expirations();
+        let mut expired_with_same_date = vec![oldest.clone(); EXPIRATION_CLEANUP_BATCH_SIZE + 1];
+        for upload in &mut expired_with_same_date {
+            upload.id = Uuid::new_v4();
+        }
+        expired_with_same_date.sort_by_key(|upload| upload.id);
+        let mut expected: Vec<_> = expired_with_same_date
+            .iter()
+            .map(|upload| upload.id)
+            .collect();
+        expected.push(newest.id);
+        let mut uploads = expired_with_same_date;
+        uploads.extend([newest, active, permanent]);
         for upload in &uploads {
             repository.save(upload).unwrap();
         }
@@ -198,7 +254,10 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .filter(|file| uploads.iter().any(|upload| upload.id == file.id))
-            .map(|file| file.id)
+            .map(|file| {
+                repository.delete(&file.id).unwrap();
+                file.id
+            })
             .collect();
 
         for upload in &uploads {

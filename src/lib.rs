@@ -42,7 +42,7 @@ pub use file::{
 };
 
 use database::setup_database_connection;
-use file::FileSystemPartCleanupWorker;
+use file::{FileDeleter, FileSystemPartCleanupWorker};
 use logging::configure_logging;
 use routes::json_error_handler;
 
@@ -59,8 +59,13 @@ pub async fn serve(settings: Settings) -> std::io::Result<()> {
     // Workers
     FileSystemPartCleanupWorker::start_consuming(&settings);
 
-    // launch scheduled jobs
-    jobs::start_cleanup_expired_files(settings.clone());
+    // launch expiration clean job
+    if settings.upload.expires_in_seconds.is_some() {
+        let candidate_reader = PostgresFileUploadRepository::new(pool.clone());
+        let deleter = FileDeleter::get_with_settings(&settings);
+        let interval = Duration::from_secs(settings.upload.expiration_cleanup_interval_seconds);
+        jobs::ExpirationCleanupJob::new(candidate_reader, deleter).start(interval);
+    }
 
     let settings_clone = settings.clone();
     HttpServer::new(move || {

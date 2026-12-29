@@ -27,32 +27,31 @@ use tracing::debug;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
-pub struct FileDeleter<FR, OSR>
-where
-    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
-    OSR: ObjectStorageRemover + Clone,
-{
-    repository: FR,
-    remover: OSR,
+pub struct FileDeleter<Reader, Writer, Remover> {
+    reader: Reader,
+    writer: Writer,
+    remover: Remover,
     settings: Settings,
 }
 
-impl<FR, OSR> FileDeleter<FR, OSR>
+impl<Reader, Writer, Remover> FileDeleter<Reader, Writer, Remover>
 where
-    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone,
-    OSR: ObjectStorageRemover + Clone,
+    Reader: FileUploadReadRepository,
+    Writer: FileUploadWriteRepository,
+    Remover: ObjectStorageRemover,
 {
-    pub fn new(repository: FR, object_storage_remover: OSR, settings: &Settings) -> Self {
+    pub fn new(reader: Reader, writer: Writer, remover: Remover, settings: &Settings) -> Self {
         Self {
-            repository,
-            remover: object_storage_remover,
+            reader,
+            writer,
+            remover,
             settings: settings.clone(),
         }
     }
 
     pub fn delete(&self, id: Uuid) -> Result<(), FileDeleteError> {
         debug!("deleting file with id: {}", id.to_string());
-        let file_upload = match self.repository.find_by_id(&id)? {
+        let file_upload = match self.reader.find_by_id(&id)? {
             Some(file_upload) => file_upload,
             None => {
                 debug!(
@@ -67,7 +66,7 @@ where
     }
 
     pub fn delete_if_expired(&self, id: Uuid) -> Result<bool, FileDeleteError> {
-        let Some(file_upload) = self.repository.find_by_id(&id)? else {
+        let Some(file_upload) = self.reader.find_by_id(&id)? else {
             return Ok(false);
         };
         if !file_upload.is_expired_at(chrono::Utc::now().naive_utc()) {
@@ -95,16 +94,24 @@ where
         }
 
         debug!("deleting file from the database: {}", id.to_string());
-        self.repository.delete(&id)?;
+        self.writer.delete(&id)?;
 
         Ok(())
     }
 }
 
-impl FileDeleter<CachedPostgresFileUploadRepository, FileSystemObjectStorageRemover> {
+impl
+    FileDeleter<
+        CachedPostgresFileUploadRepository,
+        CachedPostgresFileUploadRepository,
+        FileSystemObjectStorageRemover,
+    >
+{
     pub fn get_with_settings(settings: &Settings) -> Self {
+        let repository = CachedPostgresFileUploadRepository::get_with_settings(settings);
         Self::new(
-            CachedPostgresFileUploadRepository::get_with_settings(settings),
+            repository.clone(),
+            repository,
             FileSystemObjectStorageRemover::new(),
             settings,
         )
@@ -126,23 +133,31 @@ mod tests {
     use std::path::Path;
     use uuid::Uuid;
 
-    impl FileDeleter<InMemoryFileUploadRepository, FakeObjectStorageRemover> {
+    impl
+        FileDeleter<
+            InMemoryFileUploadRepository,
+            InMemoryFileUploadRepository,
+            FakeObjectStorageRemover,
+        >
+    {
         pub fn create() -> Self {
+            let repository = create_repository();
             Self::new(
-                Self::create_repository(),
+                repository.clone(),
+                repository,
                 FakeObjectStorageRemover::new(),
                 &Settings::default(),
             )
         }
+    }
 
-        fn create_repository() -> InMemoryFileUploadRepository {
-            let items = HashMap::from([(
-                Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap(),
-                FileUpload::create("5769aa43-2380-49be-aafb-e9dd4bd4564f"),
-            )]);
+    fn create_repository() -> InMemoryFileUploadRepository {
+        let items = HashMap::from([(
+            Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap(),
+            FileUpload::create("5769aa43-2380-49be-aafb-e9dd4bd4564f"),
+        )]);
 
-            InMemoryFileUploadRepository::new(items)
-        }
+        InMemoryFileUploadRepository::new(items)
     }
 
     #[test]
@@ -154,7 +169,7 @@ mod tests {
         let result = deleter.delete(id);
 
         assert!(result.is_ok());
-        let stored = deleter.repository.find_by_id(&id).unwrap();
+        let stored = deleter.reader.find_by_id(&id).unwrap();
         assert!(
             stored.is_none(),
             "file upload should be removed from repository"
@@ -177,11 +192,7 @@ mod tests {
 
         let existing_id = Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap();
         assert!(
-            deleter
-                .repository
-                .find_by_id(&existing_id)
-                .unwrap()
-                .is_some(),
+            deleter.reader.find_by_id(&existing_id).unwrap().is_some(),
             "existing file should stay untouched"
         );
     }
@@ -189,9 +200,14 @@ mod tests {
     #[test]
     #[serial]
     fn test_delete_ignores_missing_storage_object() {
-        let repository = FileDeleter::<InMemoryFileUploadRepository, FakeObjectStorageRemover>::create_repository();
+        let repository = create_repository();
         let settings = Settings::default();
-        let deleter = FileDeleter::new(repository.clone(), NotFoundObjectStorageRemover, &settings);
+        let deleter = FileDeleter::new(
+            repository.clone(),
+            repository.clone(),
+            NotFoundObjectStorageRemover,
+            &settings,
+        );
         let id = Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap();
 
         let result = deleter.delete(id);
@@ -210,9 +226,14 @@ mod tests {
     #[test]
     #[serial]
     fn test_delete_returns_error_on_storage_failure() {
-        let repository = FileDeleter::<InMemoryFileUploadRepository, FakeObjectStorageRemover>::create_repository();
+        let repository = create_repository();
         let settings = Settings::default();
-        let deleter = FileDeleter::new(repository.clone(), FailingObjectStorageRemover, &settings);
+        let deleter = FileDeleter::new(
+            repository.clone(),
+            repository.clone(),
+            FailingObjectStorageRemover,
+            &settings,
+        );
         let id = Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap();
 
         let result = deleter.delete(id);
