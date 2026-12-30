@@ -1,5 +1,5 @@
 use crate::clock::Clock;
-use crate::file::FileUploadRepository;
+use crate::file::FileUploadExpirationReader;
 use crate::file::error::FileInfoError;
 use serde::Serialize;
 use uuid::Uuid;
@@ -23,7 +23,7 @@ pub struct FileStatusFinder<R, C> {
     clock: C,
 }
 
-impl<R: FileUploadRepository, C: Clock> FileStatusFinder<R, C> {
+impl<R: FileUploadExpirationReader, C: Clock> FileStatusFinder<R, C> {
     pub fn new(repository: R, clock: C) -> Self {
         Self { repository, clock }
     }

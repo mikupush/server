@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::debug;
 use uuid::Uuid;
@@ -37,8 +37,6 @@ pub trait ChunkedReaderLocker {
     fn is_locked(&self, id: &Uuid) -> Result<bool, String>;
 }
 
-static CHUNKED_READER_LOCKER: OnceLock<InMemoryChunkedReaderLocker> = OnceLock::new();
-
 #[derive(Clone)]
 pub struct InMemoryChunkedReaderLocker {
     locks: Arc<Mutex<HashMap<Uuid, ChunkedReaderLock>>>
@@ -47,10 +45,6 @@ pub struct InMemoryChunkedReaderLocker {
 impl InMemoryChunkedReaderLocker {
     pub fn new() -> Self {
         Self { locks: Arc::new(Mutex::new(HashMap::new())) }
-    }
-
-    pub fn get_instance() -> Self {
-        CHUNKED_READER_LOCKER.get_or_init(|| Self::new()).clone()
     }
 }
 

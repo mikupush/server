@@ -1,7 +1,5 @@
-use crate::cache::NoOpCache;
-use crate::clock::SystemClock;
-use crate::database::DbPool;
-use crate::file::{FileStatusEntry, FileStatusFinder, PostgresFileUploadRepository};
+use crate::bootstrap::AppFileStatusFinder;
+use crate::file::FileStatusEntry;
 use crate::routes::{ErrorResponse, RouteError};
 use actix_web::{HttpResponse, post, web};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
@@ -46,7 +44,7 @@ struct FileStatusResponse {
 #[post("/api/files/status")]
 pub async fn post_files_status(
     request: web::Json<FileStatusRequest>,
-    pool: web::Data<DbPool>,
+    finder: web::Data<AppFileStatusFinder>,
 ) -> HttpResponse {
     let files = request.into_inner().files;
     if files.len() > MAX_FILE_IDS {
@@ -54,8 +52,6 @@ pub async fn post_files_status(
             .json(ErrorResponse::from(RouteError::InvalidRequestBody));
     }
 
-    let repository = PostgresFileUploadRepository::new(pool.get_ref().clone(), NoOpCache);
-    let finder = FileStatusFinder::new(repository, SystemClock);
     match web::block(move || finder.find(&files)).await {
         Ok(Ok(files)) => HttpResponse::Ok().json(FileStatusResponse { files }),
         Ok(Err(error)) => HttpResponse::InternalServerError().json(ErrorResponse::from(error)),
@@ -69,23 +65,25 @@ pub async fn post_files_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::SystemClock;
+    use crate::file::InMemoryFileUploadRepository;
     use crate::routes::json_error_handler;
     use actix_web::http::StatusCode;
     use actix_web::{App, test};
-    use diesel::PgConnection;
-    use diesel::r2d2::ConnectionManager;
     use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
-    fn idle_pool() -> web::Data<DbPool> {
-        let manager = ConnectionManager::<PgConnection>::new("postgresql://localhost/mikupush");
-        web::Data::new(DbPool::builder().min_idle(Some(0)).build_unchecked(manager))
+    fn create_finder() -> web::Data<AppFileStatusFinder> {
+        let repository = InMemoryFileUploadRepository::new(HashMap::new());
+        web::Data::new(AppFileStatusFinder::new(Arc::new(repository), SystemClock))
     }
 
     #[actix_web::test]
     async fn rejects_invalid_batches_with_bad_request() {
         let app = test::init_service(
             App::new()
-                .app_data(idle_pool())
+                .app_data(create_finder())
                 .app_data(web::JsonConfig::default().error_handler(json_error_handler))
                 .service(post_files_status),
         )
@@ -111,8 +109,12 @@ mod tests {
 
     #[actix_web::test]
     async fn returns_an_empty_result_for_an_empty_batch() {
-        let app =
-            test::init_service(App::new().app_data(idle_pool()).service(post_files_status)).await;
+        let app = test::init_service(
+            App::new()
+                .app_data(create_finder())
+                .service(post_files_status),
+        )
+        .await;
         let request = test::TestRequest::post()
             .uri("/api/files/status")
             .set_json(json!({"files": []}))
@@ -122,5 +124,25 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = test::read_body_json(response).await;
         assert_eq!(body, json!({"files": []}));
+    }
+
+    #[actix_web::test]
+    async fn reports_unknown_upload_as_not_found() {
+        let app = test::init_service(
+            App::new()
+                .app_data(create_finder())
+                .service(post_files_status),
+        )
+        .await;
+        let id = Uuid::new_v4();
+        let request = test::TestRequest::post()
+            .uri("/api/files/status")
+            .set_json(json!({"files": [id]}))
+            .to_request();
+
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(body, json!({"files": [{"id": id, "status": "not_found"}]}));
     }
 }

@@ -11,12 +11,14 @@ log:
   directory: logs
   json: false
 
-database:
-  host: localhost
-  port: 5432
-  database: postgres
-  user: postgres
-  password: postgres
+# Omit database and unset MIKU_PUSH_DATABASE_* to store metadata.json on disk.
+# Uncomment this block or set database: {} to use PostgreSQL.
+# database:
+#   host: localhost
+#   port: 5432
+#   database: postgres
+#   user: postgres
+#   password: postgres
 
 upload:
   max_size: 5000000000 # 5GB

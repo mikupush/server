@@ -15,13 +15,11 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::Settings;
-use crate::database::DbPool;
+use crate::database::StorageHealthCheck;
 use actix_web::http::header::HeaderValue;
 use actix_web::{get, web, HttpRequest, HttpResponse, head};
-use diesel::{sql_query, RunQueryDsl};
 use serde::Deserialize;
 use serde_json::json;
-use tracing::{debug, warn};
 use crate::template::TemplateRenderer;
 use crate::tracing::ElapsedTimeTracing;
 use crate::serialization::query_string::deserialize_flag;
@@ -36,7 +34,7 @@ struct Options {
 
 #[get("/health")]
 pub async fn get_health(
-    pool: web::Data<DbPool>,
+    health: web::Data<StorageHealthCheck>,
     settings: web::Data<Settings>,
     request: HttpRequest,
     options: web::Query<Options>,
@@ -49,7 +47,7 @@ pub async fn get_health(
         .unwrap_or(ANY_CONTENT_TYPE);
     let json = options.json || accept_header == "application/json";
 
-    if let Err(_) = health_check(&pool).await {
+    if !matches!(web::block(move || health.check()).await, Ok(true)) {
         time_tracing.trace();
         return respond_error(json, &settings, &request).await;
     }
@@ -60,43 +58,17 @@ pub async fn get_health(
 
 #[head("/health")]
 pub async fn head_health(
-    pool: web::Data<DbPool>,
+    health: web::Data<StorageHealthCheck>,
 ) -> HttpResponse {
     let time_tracing = ElapsedTimeTracing::new("health");
 
-    if let Err(_) = health_check(&pool).await {
+    if !matches!(web::block(move || health.check()).await, Ok(true)) {
         time_tracing.trace();
         return HttpResponse::InternalServerError().finish();
     }
 
     time_tracing.trace();
     HttpResponse::Ok().finish()
-}
-
-async fn health_check(pool: &DbPool) -> Result<(), String> {
-    check_db_connection(&pool).await
-}
-
-async fn check_db_connection(pool: &DbPool) -> Result<(), String> {
-    debug!("checking database connection");
-    let connection = pool.get();
-    if let Err(err) = connection {
-        warn!("unable to get database connection from connection pool: {}", err);
-        return Err("database connection failed".to_string());
-    }
-
-    let mut connection = connection.unwrap();
-    let result = match web::block(move || sql_query("SELECT 1").execute(&mut connection)).await {
-        Ok(result) => result,
-        Err(err) => return Err(err.to_string())
-    };
-
-    if let Err(err) = result {
-        warn!("database connection check failed: {}", err);
-        return Err("database connection check".to_string());
-    }
-
-    Ok(())
 }
 
 async fn respond_ok(json: bool, settings: &Settings, request: &HttpRequest) -> HttpResponse {
@@ -138,7 +110,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -159,7 +131,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -181,7 +153,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -202,7 +174,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -223,7 +195,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(get_health)
         ).await;
@@ -244,7 +216,7 @@ mod tests {
         let pool = setup_database_connection(&Settings::load(None));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(StorageHealthCheck::postgres(pool)))
                 .app_data(web::Data::new(Settings::default()))
                 .service(head_health)
         ).await;

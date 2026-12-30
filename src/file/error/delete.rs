@@ -72,8 +72,7 @@ impl From<r2d2::Error> for FileDeleteError {
 impl From<FileUploadRepositoryError> for FileDeleteError {
     fn from(value: FileUploadRepositoryError) -> Self {
         match value {
-            FileUploadRepositoryError::Db(err) => err.into(),
-            FileUploadRepositoryError::Pool(err) => err.into(),
+            FileUploadRepositoryError::IO(message) => Self::DB { message },
         }
     }
 }

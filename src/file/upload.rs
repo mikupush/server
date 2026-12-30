@@ -1,42 +1,40 @@
 // Miku Push! Server is the backend behind Miku Push!
 // Copyright (C) 2025  Miku Push! Team
-// 
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::config::Settings;
-use crate::file::error::Error;
-use crate::file::{FilePart, FileUploadRepository, FileUploadRepositoryError, PostgresFileUploadRepository};
-use crate::file::chunk_size::{ChunkedUploadSizeAccumulator, InMemoryChunkedUploadSizeAccumulator};
-use crate::storage::{
-    FileSystemObjectStorageRemover,
-    FileSystemObjectStorageWriter,
-    ObjectStorageRemoveError,
-    ObjectStorageRemover,
-    ObjectStorageWriteError,
-    ObjectStorageWriter
-};
 use crate::file::FileSizeLimiter;
-use std::fmt::{format, Display};
+use crate::file::chunk_size::ChunkedUploadSizeAccumulator;
+use crate::file::error::Error;
+use crate::file::{
+    FilePart, FileUploadReadRepository,
+    FileUploadRepositoryError, FileUploadWriteRepository,
+};
+use crate::storage::{
+    ObjectStorageRemoveError,
+    ObjectStorageWriteError, ObjectStorageWriter,
+};
+use chrono::NaiveDateTime;
+use diesel::{AsChangeset, Insertable, Queryable};
+use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncRead;
 use tracing::debug;
 use uuid::Uuid;
-use chrono::NaiveDateTime;
-use diesel::{AsChangeset, Insertable, Queryable};
-use serde::{Deserialize, Serialize};
-use crate::cache::MokaCache;
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct FileUpload {
@@ -50,13 +48,17 @@ pub struct FileUpload {
 }
 
 impl FileUpload {
-    /// Create and retrieve the directory for the file upload
-    fn directory(&self, settings: &Settings) -> Result<PathBuf, std::io::Error> {
-        let destination_directory = settings.upload.directory.clone();
-        let destination_directory = Path::new(destination_directory.as_str())
-            .join(self.id.to_string());
+    pub fn is_expired_at(&self, now: NaiveDateTime) -> bool {
+        self.expires_at.is_some_and(|expires_at| expires_at <= now)
+    }
 
-        Ok(destination_directory)
+    /// Resolve the directory for the file upload.
+    fn directory(&self, settings: &Settings) -> Result<PathBuf, std::io::Error> {
+        Ok(Self::directory_for_id(&self.id, settings))
+    }
+
+    pub(super) fn directory_for_id(id: &Uuid, settings: &Settings) -> PathBuf {
+        Path::new(&settings.upload.directory).join(id.to_string())
     }
 
     /// Get the directory for the file content. This directory is used to store the file content
@@ -80,8 +82,8 @@ impl FileUpload {
         if self.chunked {
             return Err(std::io::Error::new(
                 ErrorKind::AddrNotAvailable,
-                "chunked file does not have a single file name"
-            ))
+                "chunked file does not have a single file name",
+            ));
         }
 
         let destination_directory = self.directory(settings)?;
@@ -133,40 +135,44 @@ impl From<FileUpload> for FileUploadModel {
 #[derive(Debug, Clone)]
 pub struct FileUploader<FR, OSW, CSA>
 where
-    FR: FileUploadRepository + Clone + Send + 'static,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone + Send + 'static,
     OSW: ObjectStorageWriter + Clone + Send + 'static,
-    CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static
+    CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static,
 {
     repository: FR,
     writer: OSW,
     size_accumulator: CSA,
     settings: Settings,
-    limiter: FileSizeLimiter
+    limiter: FileSizeLimiter,
 }
 
 impl<FR, OSW, CSA> FileUploader<FR, OSW, CSA>
 where
-    FR: FileUploadRepository + Clone + Send + 'static,
+    FR: FileUploadReadRepository + FileUploadWriteRepository + Clone + Send + 'static,
     OSW: ObjectStorageWriter + Clone + Send + 'static,
-    CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static
+    CSA: ChunkedUploadSizeAccumulator + Clone + Send + 'static,
 {
     pub fn new(
         repository: FR,
         writer: OSW,
         settings: &Settings,
         limiter: FileSizeLimiter,
-        size_accumulator: CSA
+        size_accumulator: CSA,
     ) -> Self {
         Self {
             repository,
             settings: settings.clone(),
             limiter,
             writer,
-            size_accumulator
+            size_accumulator,
         }
     }
 
-    pub async fn upload_file(&self, id: Uuid, reader: impl AsyncRead + Unpin) -> Result<(), FileUploadError> {
+    pub async fn upload_file(
+        &self,
+        id: Uuid,
+        reader: impl AsyncRead + Unpin,
+    ) -> Result<(), FileUploadError> {
         let file_upload = self.find_upload_by_id(id).await?;
         let destination_path = file_upload.content_directory(&self.settings)?;
         let destination_path = destination_path.join(file_upload.name);
@@ -186,7 +192,7 @@ where
         &self,
         id: Uuid,
         index: i64,
-        reader: impl AsyncRead + Unpin
+        reader: impl AsyncRead + Unpin,
     ) -> Result<(), FileUploadError> {
         debug!("upload chunk {} for file {}", index, id);
         let mut file_upload = self.find_upload_by_id(id).await?;
@@ -213,9 +219,15 @@ where
         Ok(())
     }
 
-    async fn write_content(&self, reader: impl AsyncRead + Unpin, destination_path: String) -> Result<u64, ObjectStorageWriteError> {
+    async fn write_content(
+        &self,
+        reader: impl AsyncRead + Unpin,
+        destination_path: String,
+    ) -> Result<u64, ObjectStorageWriteError> {
         let bytes_written = if self.settings.upload.is_limited() {
-            self.writer.write(reader, destination_path, self.settings.upload.max_size).await?
+            self.writer
+                .write(reader, destination_path, self.settings.upload.max_size)
+                .await?
         } else {
             self.writer.write(reader, destination_path, None).await?
         };
@@ -225,44 +237,33 @@ where
 
     async fn save_upload(&self, file_upload: FileUpload) -> Result<(), FileUploadError> {
         let repository = self.repository.clone();
-        tokio::task::spawn_blocking(move || repository.save(&file_upload)).await
-            .map_err(|e| FileUploadError::IO { message: e.to_string() })??;
+        tokio::task::spawn_blocking(move || repository.save(&file_upload))
+            .await
+            .map_err(|e| FileUploadError::IO {
+                message: e.to_string(),
+            })??;
 
         Ok(())
     }
 
     async fn find_upload_by_id(&self, id: Uuid) -> Result<FileUpload, FileUploadError> {
         let repository = self.repository.clone();
-        let file_upload = tokio::task::spawn_blocking(move || repository.find_by_id(&id)).await
-            .map_err(|e| FileUploadError::IO { message: e.to_string() })??;
+        let file_upload = tokio::task::spawn_blocking(move || repository.find_by_id(&id))
+            .await
+            .map_err(|e| FileUploadError::IO {
+                message: e.to_string(),
+            })??;
 
         if let None = file_upload {
             debug!("file upload {} does not exist", id);
-            return Err(FileUploadError::NotExists { id })
+            return Err(FileUploadError::NotExists { id });
         }
 
         Ok(file_upload.unwrap())
     }
 }
 
-impl FileUploader<
-    PostgresFileUploadRepository<MokaCache>,
-    FileSystemObjectStorageWriter,
-    InMemoryChunkedUploadSizeAccumulator
-> {
-    pub fn get_with_settings(settings: &Settings) -> Self {
-        Self::new(
-            PostgresFileUploadRepository::get_with_settings(settings),
-            FileSystemObjectStorageWriter::new(),
-            settings,
-            FileSizeLimiter::new(settings),
-            InMemoryChunkedUploadSizeAccumulator::new()
-        )
-    }
-}
-
-#[derive(Debug)]
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum FileUploadError {
     Exists,
     NotExists { id: Uuid },
@@ -271,7 +272,7 @@ pub enum FileUploadError {
     StreamRead { message: String },
     IO { message: String },
     DB { message: String },
-    DuplicatedChunk
+    DuplicatedChunk,
 }
 
 impl Display for FileUploadError {
@@ -299,7 +300,9 @@ impl Error for FileUploadError {
             Self::Exists => "File is already registered".to_string(),
             Self::NotExists { id: uuid } => format!("File with uuid {} is not registered", uuid),
             Self::MaxFileSizeExceeded => "Max file size exceeded".to_string(),
-            Self::StreamRead { message } => format!("Error reading uploaded file stream: {}", message),
+            Self::StreamRead { message } => {
+                format!("Error reading uploaded file stream: {}", message)
+            }
             Self::DB { message } => message.clone(),
             Self::IO { message } => message.clone(),
             Self::NotCompleted => "File upload is not completed".to_string(),
@@ -310,33 +313,40 @@ impl Error for FileUploadError {
 
 impl From<actix_web::error::PayloadError> for FileUploadError {
     fn from(value: actix_web::error::PayloadError) -> Self {
-        Self::StreamRead { message: value.to_string() }
+        Self::StreamRead {
+            message: value.to_string(),
+        }
     }
 }
 
 impl From<std::io::Error> for FileUploadError {
     fn from(value: std::io::Error) -> Self {
-        Self::IO { message: value.to_string() }
+        Self::IO {
+            message: value.to_string(),
+        }
     }
 }
 
 impl From<diesel::result::Error> for FileUploadError {
     fn from(value: diesel::result::Error) -> Self {
-        Self::DB { message: value.to_string() }
+        Self::DB {
+            message: value.to_string(),
+        }
     }
 }
 
 impl From<r2d2::Error> for FileUploadError {
     fn from(value: r2d2::Error) -> Self {
-        Self::DB { message: value.to_string() }
+        Self::DB {
+            message: value.to_string(),
+        }
     }
 }
 
 impl From<FileUploadRepositoryError> for FileUploadError {
     fn from(value: FileUploadRepositoryError) -> Self {
         match value {
-            FileUploadRepositoryError::Db(err) => err.into(),
-            FileUploadRepositoryError::Pool(err) => err.into(),
+            FileUploadRepositoryError::IO(message) => Self::DB { message },
         }
     }
 }
@@ -344,14 +354,18 @@ impl From<FileUploadRepositoryError> for FileUploadError {
 impl From<ObjectStorageWriteError> for FileUploadError {
     fn from(value: ObjectStorageWriteError) -> Self {
         match value {
-            ObjectStorageWriteError::IO(err) => FileUploadError::IO { message: err.to_string() },
+            ObjectStorageWriteError::IO(err) => FileUploadError::IO {
+                message: err.to_string(),
+            },
         }
     }
 }
 
 impl From<ObjectStorageRemoveError> for FileUploadError {
     fn from(value: ObjectStorageRemoveError) -> Self {
-        FileUploadError::IO { message: value.to_string() }
+        FileUploadError::IO {
+            message: value.to_string(),
+        }
     }
 }
 
@@ -369,17 +383,16 @@ pub mod file_upload_codes {
 #[cfg(test)]
 pub mod tests {
     use crate::config::Settings;
-    use crate::file::upload::FileUpload;
-    use crate::file::{InMemoryFileUploadRepository, PostgresFileUploadRepository};
     use crate::file::chunk_size::InMemoryChunkedUploadSizeAccumulator;
-    use crate::storage::{FakeObjectStorageWriter, FileSystemObjectStorageWriter};
+    use crate::file::upload::FileUpload;
+    use crate::file::{CachedPostgresFileUploadRepository, InMemoryFileUploadRepository};
     use crate::file::{FileSizeLimiter, FileUploadError, FileUploader};
+    use crate::storage::{FakeObjectStorageWriter, FileSystemObjectStorageWriter};
     use bytes::Bytes;
     use std::collections::HashMap;
-    use r2d2::Pool;
     use tokio_util::io::StreamReader;
     use uuid::Uuid;
-    use crate::cache::MokaCache;
+
     use crate::database::DbPool;
 
     #[actix_web::test]
@@ -418,9 +431,7 @@ pub mod tests {
         let uploader = FileUploader::create_with_limit();
         let id = Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap();
         let content = vec![1u8; 200];
-        let stream = tokio_stream::iter(vec![
-            tokio::io::Result::Ok(Bytes::from(content)),
-        ]);
+        let stream = tokio_stream::iter(vec![tokio::io::Result::Ok(Bytes::from(content))]);
 
         let reader = StreamReader::new(stream);
         let result = uploader.upload_file(id, reader).await;
@@ -468,9 +479,7 @@ pub mod tests {
         let index = 0;
         let id = Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap();
         let content = vec![1u8; 200];
-        let stream = tokio_stream::iter(vec![
-            tokio::io::Result::Ok(Bytes::from(content)),
-        ]);
+        let stream = tokio_stream::iter(vec![tokio::io::Result::Ok(Bytes::from(content))]);
 
         let reader = StreamReader::new(stream);
         let result = uploader.upload_chunk(id, index, reader).await;
@@ -493,18 +502,20 @@ pub mod tests {
         }
     }
 
-    impl FileUploader<
-        InMemoryFileUploadRepository,
-        FakeObjectStorageWriter,
-        InMemoryChunkedUploadSizeAccumulator
-    > {
+    impl
+        FileUploader<
+            InMemoryFileUploadRepository,
+            FakeObjectStorageWriter,
+            InMemoryChunkedUploadSizeAccumulator,
+        >
+    {
         pub fn create() -> Self {
             Self {
                 repository: Self::create_repository(),
                 writer: FakeObjectStorageWriter,
                 settings: Settings::default(),
                 limiter: FileSizeLimiter::create(),
-                size_accumulator: InMemoryChunkedUploadSizeAccumulator::new()
+                size_accumulator: InMemoryChunkedUploadSizeAccumulator::new(),
             }
         }
 
@@ -514,34 +525,34 @@ pub mod tests {
                 writer: FakeObjectStorageWriter,
                 settings: Settings::default(),
                 limiter: FileSizeLimiter::create_limited(),
-                size_accumulator: InMemoryChunkedUploadSizeAccumulator::new()
+                size_accumulator: InMemoryChunkedUploadSizeAccumulator::new(),
             }
         }
 
         fn create_repository() -> InMemoryFileUploadRepository {
-            let items = HashMap::from([
-                (
-                    Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap(),
-                    FileUpload::create("5769aa43-2380-49be-aafb-e9dd4bd4564f")
-                ),
-            ]);
+            let items = HashMap::from([(
+                Uuid::parse_str("5769aa43-2380-49be-aafb-e9dd4bd4564f").unwrap(),
+                FileUpload::create("5769aa43-2380-49be-aafb-e9dd4bd4564f"),
+            )]);
 
             InMemoryFileUploadRepository::new(items)
         }
     }
 
-    impl FileUploader<
-        PostgresFileUploadRepository<MokaCache>,
-        FileSystemObjectStorageWriter,
-        InMemoryChunkedUploadSizeAccumulator
-    > {
+    impl
+        FileUploader<
+            CachedPostgresFileUploadRepository,
+            FileSystemObjectStorageWriter,
+            InMemoryChunkedUploadSizeAccumulator,
+        >
+    {
         pub fn for_integration(settings: &Settings, pool: &DbPool) -> Self {
             Self::new(
-                PostgresFileUploadRepository::for_integration(pool),
+                CachedPostgresFileUploadRepository::for_integration(pool),
                 FileSystemObjectStorageWriter::new(),
                 settings,
                 FileSizeLimiter::new(settings),
-                InMemoryChunkedUploadSizeAccumulator::new()
+                InMemoryChunkedUploadSizeAccumulator::new(),
             )
         }
     }
