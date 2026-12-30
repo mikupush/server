@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub trait ChunkedUploadSizeAccumulator: Clone {
@@ -24,31 +24,31 @@ pub trait ChunkedUploadSizeAccumulator: Clone {
     fn remove(&self, id: Uuid);
 }
 
-static CHUNKED_UPLOAD_SIZE_STATE: LazyLock<Mutex<HashMap<Uuid, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[derive(Clone)]
-pub struct InMemoryChunkedUploadSizeAccumulator;
+#[derive(Clone, Default)]
+pub struct InMemoryChunkedUploadSizeAccumulator {
+    state: Arc<Mutex<HashMap<Uuid, u64>>>,
+}
 
 impl InMemoryChunkedUploadSizeAccumulator {
     pub fn new() -> Self {
-        Self {}
+        Self::default()
     }
 }
 
 impl ChunkedUploadSizeAccumulator for InMemoryChunkedUploadSizeAccumulator {
     fn accumulate(&self, id: Uuid, size: u64) -> u64 {
-        let mut state = CHUNKED_UPLOAD_SIZE_STATE.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let size = state.entry(id).and_modify(|s| *s += size).or_insert(size);
         *size
     }
 
     fn get_total(&self, id: Uuid) -> Option<u64> {
-        let state = CHUNKED_UPLOAD_SIZE_STATE.lock().unwrap();
+        let state = self.state.lock().unwrap();
         state.get(&id).copied()
     }
 
     fn remove(&self, id: Uuid) {
-        let mut state = CHUNKED_UPLOAD_SIZE_STATE.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.remove(&id);
     }
 }
@@ -56,6 +56,16 @@ impl ChunkedUploadSizeAccumulator for InMemoryChunkedUploadSizeAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shares_totals_only_between_clones() {
+        let first = InMemoryChunkedUploadSizeAccumulator::new();
+        let second = InMemoryChunkedUploadSizeAccumulator::new();
+        let id = Uuid::new_v4();
+        first.clone().accumulate(id, 100);
+        assert_eq!(first.get_total(id), Some(100));
+        assert_eq!(second.get_total(id), None);
+    }
 
     #[test]
     fn test_in_memory_accumulate() {

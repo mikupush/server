@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "mikupush-server"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "accept-language",
  "actix-files",
@@ -1635,6 +1635,15 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "walkdir",
+]
+
+[[package]]
+name = "mikupush-server-postgres-to-filesystem"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "mikupush-server",
 ]
 
 [[package]]

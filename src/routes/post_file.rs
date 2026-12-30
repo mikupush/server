@@ -14,10 +14,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::config::Settings;
-use crate::file::PostgresFileUploadRepository;
+use crate::bootstrap::AppFileRegister;
 use crate::routes::error::ErrorResponse;
-use crate::file::{FileRegister, FileUploadError};
+use crate::file::FileUploadError;
 use actix_web::{post, web, HttpResponse, Result};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -36,11 +35,9 @@ pub struct FileCreate {
 #[post("/api/file")]
 pub async fn post_file(
     request: web::Json<FileCreate>,
-    settings: web::Data<Settings>
+    file_register: web::Data<AppFileRegister>
 ) -> Result<HttpResponse> {
     let time_tracing = ElapsedTimeTracing::new("post_file");
-    let settings = settings.get_ref().clone();
-    let file_register = FileRegister::get_with_settings(&settings);
     let request = request.into_inner();
 
     let request_clone = request.clone();
@@ -79,8 +76,9 @@ fn handle_register_file_failure(request: FileCreate, err: FileUploadError) -> Ht
 
 #[cfg(test)]
 mod tests {
+    use crate::bootstrap::test_services;
     use super::*;
-    use crate::config::Upload;
+    use crate::config::{Settings, Upload};
     use crate::routes::error::code;
     use crate::routes::json_error_handler;
     use crate::file::file_upload_codes;
@@ -93,7 +91,7 @@ mod tests {
     async fn test_post_file_200_ok() {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(Settings::load(None)))
+                .configure(test_services(&Settings::load(None)))
                 .service(post_file)
         ).await;
         let body = FileCreate {
@@ -117,7 +115,7 @@ mod tests {
     async fn test_post_file_409_conflict() {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(Settings::load(None)))
+                .configure(test_services(&Settings::load(None)))
                 .service(post_file)
         ).await;
         let body = FileCreate {
@@ -155,7 +153,7 @@ mod tests {
     async fn test_post_file_413_payload_too_large() {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(create_settings_limited()))
+                .configure(test_services(&create_settings_limited()))
                 .service(post_file)
         ).await;
 
@@ -187,7 +185,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(web::JsonConfig::default().error_handler(json_error_handler))
-                .app_data(web::Data::new(Settings::load(None)))
+                .configure(test_services(&Settings::load(None)))
                 .service(post_file)
         ).await;
 

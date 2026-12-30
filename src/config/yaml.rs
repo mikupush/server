@@ -17,7 +17,8 @@
 use crate::config::LoggingLevel;
 use serde::Deserialize;
 use std::fs::File;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct YamlDataBase {
@@ -140,15 +141,31 @@ pub struct YamlSettings {
     pub server: YamlServer,
     #[serde(default)]
     pub log: YamlLoggingConfig,
-    #[serde(default)]
-    pub database: YamlDataBase,
+    #[serde(default, deserialize_with = "database_section")]
+    pub database: Option<YamlDataBase>,
     #[serde(default)]
     pub upload: YamlUpload,
     #[serde(default)]
     pub debug: YamlDebug,
 }
 
+// An explicit null must not silently switch a PostgreSQL deployment to local storage.
+fn database_section<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<YamlDataBase>, D::Error> {
+    let database = Option::<YamlDataBase>::deserialize(deserializer)?;
+    if database.is_none() {
+        return Err(serde::de::Error::custom("database must be a mapping"));
+    }
+    Ok(database)
+}
+
 impl YamlSettings {
+    pub(super) fn try_load(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        serde_yaml::from_reader(file).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
     pub fn load(path: PathBuf) -> Self {
         println!("reading configuration file: {}", path.display());
         let file = match File::open(path.clone()) {
@@ -177,7 +194,7 @@ impl Default for YamlSettings {
         Self {
             server: YamlServer::default(),
             log: YamlLoggingConfig::default(),
-            database: YamlDataBase::default(),
+            database: None,
             upload: YamlUpload::default(),
             debug: YamlDebug::default(),
         }

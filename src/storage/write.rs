@@ -14,11 +14,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::fs;
+use std::io::Write;
 use std::path::Path;
 use actix_web::error::PayloadError;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
+use uuid::Uuid;
 
 #[cfg(test)]
 use crate::config::Upload as UploadSettings;
@@ -28,7 +31,7 @@ use tracing::field::debug;
 use crate::tracing::ElapsedTimeTracing;
 
 pub trait ObjectStorageWriter {
-    /// Write an entire file with an optional size limit.
+    /// Create parent directories and write an entire file with an optional size limit.
     /// Returns the total bytes written.
     /// * `limit` - size limit in bytes (optional)
     async fn write(
@@ -37,6 +40,9 @@ pub trait ObjectStorageWriter {
         destination: String,
         limit: Option<u64>
     ) -> Result<u64, ObjectStorageWriteError>;
+
+    /// Create parent directories and atomically replace a small object from a byte buffer.
+    fn write_atomic(&self, destination: &Path, contents: &[u8]) -> Result<(), ObjectStorageWriteError>;
 }
 
 #[derive(Clone)]
@@ -50,6 +56,14 @@ impl ObjectStorageWriter for FakeObjectStorageWriter {
         _limit: Option<u64>
     ) -> Result<u64, ObjectStorageWriteError> {
         Ok(tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?)
+    }
+
+    fn write_atomic(
+        &self,
+        _destination: &Path,
+        _contents: &[u8],
+    ) -> Result<(), ObjectStorageWriteError> {
+        Ok(())
     }
 }
 
@@ -72,11 +86,8 @@ impl ObjectStorageWriter for FileSystemObjectStorageWriter {
     ) -> Result<u64, ObjectStorageWriteError> {
         let time_trace = ElapsedTimeTracing::new("write_file_to_file_system");
         let destination = Path::new(&destination);
-        let destination_directory = destination.parent();
-        if let Some(destination_directory) = destination_directory
-            && destination_directory.exists() == false
-        {
-            tokio::fs::create_dir_all(destination_directory).await?;
+        if let Some(directory) = destination.parent() {
+            tokio::fs::create_dir_all(directory).await?;
         }
 
         debug!("writing content to {:?}", destination);
@@ -98,6 +109,31 @@ impl ObjectStorageWriter for FileSystemObjectStorageWriter {
         debug!("wrote {} bytes on {:?}", bytes_written, destination);
         time_trace.trace();
         Ok(bytes_written)
+    }
+
+    fn write_atomic(&self, destination: &Path, contents: &[u8]) -> Result<(), ObjectStorageWriteError> {
+        if let Some(directory) = destination.parent() {
+            fs::create_dir_all(directory)?;
+        }
+
+        // The temporary file must be on the same filesystem as the destination.
+        let temporary_path = destination.with_file_name(format!(".write-{}.tmp", Uuid::new_v4()));
+        let write_result = {
+            let mut temporary_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary_path)?;
+            temporary_file
+                .write_all(contents)
+                .and_then(|()| temporary_file.sync_all())
+        };
+
+        if let Err(error) = write_result.and_then(|()| fs::rename(&temporary_path, destination)) {
+            let _ = fs::remove_file(temporary_path);
+            return Err(error.into());
+        }
+
+        Ok(())
     }
 }
 
@@ -125,7 +161,6 @@ mod tests {
     use bytes::Bytes;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio_util::io::StreamReader;
-    use uuid::Uuid;
 
     impl FileSystemObjectStorageWriter {
         pub fn create() -> Self {
@@ -134,11 +169,7 @@ mod tests {
     }
 
     #[test]
-    async fn test_write_file() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
+    async fn writes_file_and_creates_missing_parent_directories() {
         let writer = FileSystemObjectStorageWriter::create();
         let stream = tokio_stream::iter(vec![
             tokio::io::Result::Ok(Bytes::from("Hello")),
@@ -146,15 +177,13 @@ mod tests {
         ]);
 
         let reader = StreamReader::new(stream);
-        let destination = test_directory()
-            .join(format!("test_{}.txt", Uuid::new_v4()))
-            .to_string_lossy()
-            .to_string();
+        let directory = std::env::temp_dir().join(format!("mikupush-upload-{}", Uuid::new_v4()));
+        let destination = directory.join("content").join("upload.txt");
 
-        writer.write(reader, destination.clone(), None).await.unwrap();
+        writer.write(reader, destination.to_string_lossy().into_owned(), None).await.unwrap();
 
-        assert_eq!(true, std::fs::exists(&destination).unwrap());
         assert_eq!("HelloWorld", std::fs::read_to_string(&destination).unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

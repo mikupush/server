@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 mod post_file;
+mod post_files_status;
 mod post_upload_file;
 mod delete_file;
 mod get_download;
@@ -31,6 +32,7 @@ pub use get_download::*;
 pub use get_file::*;
 pub use health::*;
 pub use post_file::*;
+pub use post_files_status::*;
 pub use post_upload_file::*;
 pub use server::*;
 pub use astro::*;

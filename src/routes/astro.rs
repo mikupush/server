@@ -1,15 +1,10 @@
-use std::sync::{LazyLock};
 use actix_web::{web, HttpRequest, HttpResponse};
 use reqwest::Method;
 use tracing::debug;
 use crate::config::Settings;
 
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .build().unwrap()
-});
-
 pub async fn astro_dev_server_proxy(
+    client: web::Data<reqwest::Client>,
     settings: web::Data<Settings>,
     request: HttpRequest
 ) -> actix_web::Result<HttpResponse> {
@@ -37,14 +32,14 @@ pub async fn astro_dev_server_proxy(
         request.uri(),
     );
 
-    proxy_astro_dev_server(&request, url.as_str()).await
+    proxy_astro_dev_server(&client, &request, url.as_str()).await
 }
 
-async fn proxy_astro_dev_server(request: &HttpRequest, url: &str) -> actix_web::Result<HttpResponse> {
+async fn proxy_astro_dev_server(client: &reqwest::Client, request: &HttpRequest, url: &str) -> actix_web::Result<HttpResponse> {
     let method = request.method().as_str();
     let method: Method = method.try_into()
         .map_err(|err| actix_web::error::ErrorBadGateway(err))?;
-    let mut upstream = HTTP_CLIENT.request(method, url);
+    let mut upstream = client.request(method, url);
 
     for (name, value) in request.headers() {
         if name != actix_web::http::header::HOST {

@@ -14,40 +14,44 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use actix_http::body::{BodyStream, SizedStream};
+use actix_http::body::SizedStream;
 use actix_http::header::{Header, QualityItem};
+use crate::bootstrap::{AppFileReader, AppFileInfoFinder};
 use crate::config::Settings;
 use crate::file::error::{Error, FileInfoError, FileReadError};
 use crate::routes::ErrorResponse;
-use crate::file::{FileInfo, FileInfoFinder, FileReader, FileUpload, SingleFileReader};
+use crate::file::FileInfo;
 use crate::template::TemplateRenderer;
 use crate::tracing::ElapsedTimeTracing;
 use actix_http::StatusCode;
 use actix_web::{get, mime, web, HttpRequest, HttpResponse, HttpResponseBuilder};
-use actix_web::http::header::{Accept, ACCEPT, USER_AGENT};
+use actix_web::http::header::{Accept, USER_AGENT};
 use log::warn;
 use serde_json::json;
 use tracing::debug;
 use uuid::Uuid;
 use crate::routes::error::helper;
 use crate::routes::utils::range_header;
-use crate::schema::file_uploads::dsl::file_uploads;
 
 #[get("/u/{id}")]
 pub async fn get_download(
     settings: web::Data<Settings>,
+    finder: web::Data<AppFileInfoFinder>,
+    reader: web::Data<AppFileReader>,
     id: web::Path<String>,
     request: HttpRequest
 ) -> HttpResponse {
     let time_tracing = ElapsedTimeTracing::new("get_download");
-    let finder = FileInfoFinder::get_with_settings(&settings);
     let Ok(id) = Uuid::try_from(id.to_string()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
         return helper::invalid_uuid("id", id.to_string())
     };
 
     let error_responder = ErrorResponder::new(&settings, &request);
-    let file_upload = match finder.find(&id) {
+    let Ok(result) = web::block(move || finder.find(&id)).await else {
+        return HttpResponse::InternalServerError().finish();
+    };
+    let file_upload = match result {
         Ok(file_upload) => file_upload,
         Err(err) => return match err {
             FileInfoError::NotExists { .. } => error_responder.respond(err, StatusCode::NOT_FOUND).await,
@@ -55,7 +59,7 @@ pub async fn get_download(
         }
     };
 
-    let success_responder = Responder::new(&id, &file_upload, &settings, &request);
+    let success_responder = Responder::new(&id, &file_upload, &settings, &request, reader);
     let response = success_responder.respond().await;
     time_tracing.trace();
 
@@ -63,6 +67,7 @@ pub async fn get_download(
 }
 
 struct Responder {
+    reader: web::Data<AppFileReader>,
     request: HttpRequest,
     settings: Settings,
     id: Uuid,
@@ -76,9 +81,11 @@ impl Responder {
         id: &Uuid,
         file_info: &FileInfo,
         settings: &Settings,
-        request: &HttpRequest
+        request: &HttpRequest,
+        reader: web::Data<AppFileReader>,
     ) -> Self {
         Self {
+            reader,
             id: id.clone(),
             mime_type: file_info.mime_type.clone(),
             chunked: file_info.chunked,
@@ -163,9 +170,9 @@ impl Responder {
     }
 
     async fn raw_all(&self) -> HttpResponse {
-        let file_reader = FileReader::get_with_settings(&self.settings);
-        let stream_wrapper = match file_reader.read(self.id).await {
+        let stream_wrapper = match self.reader.read(self.id).await {
             Ok(stream_wrapper) => stream_wrapper,
+            Err(FileReadError::NotExists { .. }) => return HttpResponse::NotFound().finish(),
             Err(err) => {
                 warn!("unable to respond with file contents: {}", err);
                 return HttpResponse::InternalServerError().finish();
@@ -186,8 +193,7 @@ impl Responder {
             None => return HttpResponse::BadRequest().finish(),
         };
 
-        let file_reader = FileReader::get_with_settings(&self.settings);
-        let result = file_reader.read_range(self.id, start, end).await;
+        let result = self.reader.read_range(self.id, start, end).await;
         if let Err(err) = &result {
             return match err {
                 FileReadError::NotExists { .. } => HttpResponse::NotFound().finish(),
@@ -263,11 +269,10 @@ impl ErrorResponder {
 #[get("/api/file/{id}/download/part/{part}")]
 pub async fn get_download_part(
     path: web::Path<(String, usize)>,
-    settings: web::Data<Settings>
+    file_info: web::Data<AppFileInfoFinder>,
+    file_reader: web::Data<AppFileReader>,
 ) -> HttpResponse {
     let (id, part) = path.into_inner();
-    let file_info = FileInfoFinder::get_with_settings(&settings);
-    let file_reader = FileReader::get_with_settings(&settings);
 
     let Ok(id) = Uuid::parse_str(id.as_str()) else {
         debug!("cant convert id to uuid: {}", id.to_string());
@@ -322,6 +327,7 @@ pub async fn get_download_part(
 
 #[cfg(test)]
 mod tests {
+    use crate::bootstrap::{test_services, test_services_with_pool};
     use super::*;
     use crate::config::Settings;
     use crate::database::setup_database_connection;
@@ -341,7 +347,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -369,7 +375,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -399,7 +405,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_download)
         ).await;
 
@@ -424,7 +430,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_download)
         ).await;
 
@@ -453,7 +459,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -478,7 +484,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -504,7 +510,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -530,7 +536,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -554,7 +560,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -578,7 +584,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -600,7 +606,7 @@ mod tests {
     ) {
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services(&settings))
                 .service(get_download)
         ).await;
 
@@ -649,7 +655,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download)
         ).await;
 
@@ -677,7 +683,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings.clone()))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download_part)
         ).await;
 
@@ -703,7 +709,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_download_part)
         ).await;
 
@@ -727,7 +733,7 @@ mod tests {
         let factory = IntegrationTestFileUploadFactory::new(&settings, &pool);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services_with_pool(&settings, pool.clone()))
                 .service(get_download_part)
         ).await;
 
@@ -750,7 +756,7 @@ mod tests {
         let settings = Settings::load(None);
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::new(settings))
+                .configure(test_services(&settings))
                 .service(get_download_part)
         ).await;
 

@@ -92,7 +92,7 @@
     "database": {
       "type": "object",
       "title": "Database configuration (PostgreSQL)",
-      "description": "Effective URL is built as: postgresql://<user>:<password>@<host>:<port>/<database>",
+      "description": "This optional mapping (even empty) or any documented MIKU_PUSH_DATABASE_* variable selects PostgreSQL. Otherwise metadata is stored on disk. Connection defaults apply only to PostgreSQL.",
       "additionalProperties": false,
       "properties": {
         "host": {
@@ -143,7 +143,7 @@
         },
         "directory": {
           "type": "string",
-          "description": "Directory where uploaded files are stored. Can be a relative or absolute path. Alternatively, you can use MIKU_PUSH_UPLOAD_DIRECTORY to override this value.",
+          "description": "Directory for upload contents and, in filesystem mode, <uuid>/metadata.json. Can be a relative or absolute path. Alternatively, you can use MIKU_PUSH_UPLOAD_DIRECTORY to override this value.",
           "default": "data/uploads",
           "examples": ["data/uploads", "./data/uploads", "/var/lib/io.mikupush.server/data"]
         },
@@ -184,6 +184,8 @@
     }
   },
   "examples": [
+    { "upload": { "directory": "data/uploads" } },
+    { "database": {} },
     {
       "server": { "name": "mikupush.io", "host": "0.0.0.0", "port": 8080 },
       "log": { "level": "info", "file_prefix": "server", "directory": "/var/log/io.mikupush.server", "json": false },

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -e
 
 # release or debug
 build_type="$1"
@@ -40,14 +41,13 @@ echo "$control" > "$deb_package_directory/DEBIAN/control"
 echo "$conffiles" > "$deb_package_directory/DEBIAN/conffiles"
 cp package/postinst.sh "$deb_package_directory/DEBIAN/postinst"
 cp package/prerm.sh "$deb_package_directory/DEBIAN/prerm"
-cp "$target_directory/mikupush-server" "$deb_package_directory/usr/bin/mikupush-server"
+install -m 755 "$target_directory/mikupush-server" "$deb_package_directory/usr/bin/"
+install -m 755 "$target_directory/mikupush-server-postgres-to-filesystem" "$deb_package_directory/usr/bin/"
 cp package/mikupush-server.service "$deb_package_directory/etc/systemd/system/mikupush-server.service"
 cp -r dist "$deb_package_directory/usr/share/io.mikupush.server/"
 cp -r config.linux.yaml "$deb_package_directory/etc/io.mikupush.server/config.yaml"
 
-chmod +x "$deb_package_directory/usr/bin/mikupush-server"
 chmod +x "$deb_package_directory/DEBIAN/postinst"
 chmod +x "$deb_package_directory/DEBIAN/prerm"
-chmod +x "$deb_package_directory/DEBIAN/postrm"
 
 dpkg-deb --build "$deb_package_directory" "$target_directory/bundle/mikupush-server_${version}_${arch}.deb"

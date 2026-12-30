@@ -20,14 +20,16 @@ mod size_limit;
 mod delete;
 mod read;
 mod info;
-mod chunk_size;
+mod status;
+pub(crate) mod chunk_size;
 mod repository;
 pub mod error;
 mod part;
-mod lock;
+pub(crate) mod lock;
 
 pub use delete::*;
 pub use info::*;
+pub use status::*;
 pub use read::*;
 pub use register::*;
 pub use size_limit::*;

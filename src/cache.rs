@@ -16,9 +16,9 @@
 
 use std::collections::HashMap;
 use std::ops::Add;
-use std::sync::{Arc, LazyLock, LockResult, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use chrono::{TimeDelta, Utc};
+use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tracing::{debug, warn};
@@ -27,6 +27,7 @@ pub trait Cache {
     fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T>;
     /// Cache a value, ttl is in seconds
     fn set<T: Serialize>(&self, key: &str, value: T, ttl: Option<Duration>);
+    fn invalidate(&self, key: &str);
 }
 
 #[derive(Debug, Clone)]
@@ -40,9 +41,9 @@ impl Cache for NoOpCache {
     fn set<T: Serialize>(&self, key: &str, value: T, ttl: Option<Duration>) {
         // do nothing
     }
-}
 
-static CACHE_INSTANCE: LazyLock<MokaCache> = LazyLock::new(|| MokaCache::initialize());
+    fn invalidate(&self, _key: &str) {}
+}
 
 #[derive(Debug, Clone)]
 pub struct MokaCache {
@@ -56,17 +57,6 @@ impl MokaCache {
             cache: moka::sync::Cache::new(10_000),
             short_lived_keys: Arc::new(Mutex::new(HashMap::new()))
         }
-    }
-
-    pub fn initialize() -> Self {
-        let cache = MokaCache::new();
-        // start invalidate caches job on singleton initialization
-        cache.start_invalidate_expired();
-        cache
-    }
-
-    pub fn current() -> Self {
-        CACHE_INSTANCE.clone()
     }
 
     pub fn start_invalidate_expired(&self) {
@@ -97,6 +87,7 @@ impl MokaCache {
                     let _ = short_lived_keys_guard.remove(&key);
                 }
 
+                drop(short_lived_keys_guard);
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
@@ -139,6 +130,13 @@ impl Cache for MokaCache {
             let mut short_lived_keys_guard = short_lived_keys_guard.unwrap();
             let _ = short_lived_keys_guard.insert(key, expires_at_ms);
         }
+    }
+
+    fn invalidate(&self, key: &str) {
+        if let Ok(mut short_lived_keys) = self.short_lived_keys.lock() {
+            short_lived_keys.remove(key);
+        }
+        self.cache.invalidate(key);
     }
 }
 

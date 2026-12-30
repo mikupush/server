@@ -52,6 +52,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/files/status:
+    post:
+      summary: Check file registration status in a batch
+      description: Returns one result per submitted UUID in request order, including repeated UUIDs.
+      operationId: getFilesStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    format: uuid
+            example:
+              files: [acdb1260-d4de-4aab-a3a9-02665ae25771]
+      responses:
+        200:
+          description: File registration status for every requested UUID. An empty batch returns an empty array.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [files]
+                properties:
+                  files:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, status]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        status:
+                          type: string
+                          enum: [active, expired, not_found]
+                          description: Active means the registration exists and has no expiration or its expiration is in the future. Expired means its expiration has been reached and its registration is still stored. Not found means its registration is absent, including after cleanup.
+              example:
+                files:
+                  - id: acdb1260-d4de-4aab-a3a9-02665ae25771
+                    status: expired
+        400:
+          description: The body is invalid, contains an invalid UUID, or contains more than 100 entries (InvalidRequestBody).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        415:
+          description: The request has an unsupported content type (UnsupportedContentType).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        500:
+          description: Database or server error (DB or SERVER_ERROR).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/file/{id}:
     get:
       summary: Get registered file info
@@ -79,7 +145,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         404:
-          description: File upload not exists
+          description: The registration is missing or has reached its expiration time (NotExists).
           content:
             application/json:
               schema:
@@ -261,7 +327,7 @@ paths:
         400:
           description: The file ID is invalid or the file was not uploaded in chunks
         404:
-          description: The registered file or requested part does not exist
+          description: The file registration is missing or has reached its expiration time.
         500:
           description: Unexpected error while locating the file or reading the requested part
   /api/file/{id}/upload/ack:
@@ -292,6 +358,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /u/{id}:
+    get:
+      summary: Open or download a shared file
+      description: Returns the download page or streams the file. A file becomes unavailable as soon as its expiration time is reached.
+      operationId: getDownload
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: raw
+          in: query
+          allowEmptyValue: true
+          description: Include this parameter to request the file contents directly.
+          schema:
+            type: string
+        - name: Range
+          in: header
+          description: Byte range for supported unchunked audio and video downloads.
+          schema:
+            type: string
+      responses:
+        200:
+          description: Download page or complete file contents.
+          content:
+            text/html:
+              schema:
+                type: string
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        206:
+          description: Requested bytes from the file.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        400:
+          description: The UUID or requested range is invalid.
+        404:
+          description: The registration is missing or has reached its expiration time. Responses may be localized HTML, JSON with code NotExists, or empty if the file became unavailable while opening the stream.
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        416:
+          description: The requested byte range cannot be served.
+        500:
+          description: Unexpected error while locating or reading the file.
   /api/info:
     get:
       summary: Get server information
@@ -322,6 +444,14 @@ paths:
         500:
           description: Unexpected error while reading icon
   /health:
+    head:
+      summary: Check metadata storage without a response body
+      description: Checks that the upload directory can be opened in filesystem mode or that PostgreSQL can execute SELECT 1.
+      responses:
+        '200':
+          description: Metadata storage is available
+        '500':
+          description: Metadata storage check failed
     get:
       summary: Health check
       description: |
@@ -330,8 +460,15 @@ paths:
         - `application/json`: Returns JSON with health status
         - `text/html`: Returns HTML page with health status
 
-        For now it only check the database connection executing the 'SELECT 1' query.
+        In filesystem mode the server checks that it can open the upload directory.
+        In PostgreSQL mode it executes SELECT 1. Neither check verifies write access.
       parameters:
+        - name: json
+          in: query
+          description: A bare flag or true requests JSON. With false or no flag, the Accept header determines the format.
+          allowEmptyValue: true
+          schema:
+            type: boolean
         - name: Accept
           in: header
           description: Preferred content type for the response
@@ -349,13 +486,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthStatus'
-            example:
-              status: up
+              example:
+                status: up
             text/html:
               schema:
                 type: string
                 format: html
-              description: Healthy service HTML page
+                description: Healthy service HTML page
+        '400':
+          description: Invalid json query flag
         '500':
           description: Service unavailable
           content:
@@ -368,7 +507,7 @@ paths:
               schema:
                 type: string
                 format: html
-              description: Unhealthy status HTML page
+                description: Unhealthy status HTML page
 
 components:
   schemas:

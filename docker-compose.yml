@@ -1,3 +1,5 @@
+name: mikupush-server
+
 services:
   server:
     build: .
@@ -9,22 +11,25 @@ services:
       - ./examples/server_icon.svg:/srv/examples/server_icon.svg:ro
     environment:
       RUST_LOG: debug
-      MIKU_PUSH_DATABASE_HOST: postgres
-      MIKU_PUSH_DATABASE_PORT: 5432
-      MIKU_PUSH_DATABASE_NAME: miku_push
-      MIKU_PUSH_DATABASE_USER: miku_push
-      MIKU_PUSH_DATABASE_PASSWORD: miku_push
+      # If you want to store file metadata on PostgreSQL instead of
+      # the filesystem you can enable it uncommenting the following variables
+      # MIKU_PUSH_DATABASE_HOST: postgres
+      # MIKU_PUSH_DATABASE_PORT: 5432
+      # MIKU_PUSH_DATABASE_NAME: miku_push
+      # MIKU_PUSH_DATABASE_USER: miku_push
+      # MIKU_PUSH_DATABASE_PASSWORD: miku_push
 
-  postgres:
-    image: postgres:17.6
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres:/var/lib/postgresql/data
-    environment:
-      POSTGRES_USER: miku_push
-      POSTGRES_PASSWORD: miku_push
-      POSTGRES_DB: miku_push
+# Uncomment for launch the PostgreSQL container
+#  postgres:
+#    image: postgres:17.6
+#    ports:
+#      - "5432:5432"
+#    volumes:
+#      - postgres:/var/lib/postgresql/data
+#    environment:
+#      POSTGRES_USER: miku_push
+#      POSTGRES_PASSWORD: miku_push
+#      POSTGRES_DB: miku_push
 
   swagger:
     image: swaggerapi/swagger-ui:v5.31.0
