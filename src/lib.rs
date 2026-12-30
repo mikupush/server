@@ -37,15 +37,15 @@ mod tracing;
 
 pub use config::Settings;
 pub use file::{
-    CleanupCandidates, ExpirationCleanupCandidateReader, FileSystemFileUploadRepository, FileUpload,
-    FileUploadExpirationReader, FileUploadReadRepository, FileUploadRepositoryError,
+    CleanupCandidates, ExpirationCleanupCandidateReader, FileSystemFileUploadRepository,
+    FileUpload, FileUploadExpirationReader, FileUploadReadRepository, FileUploadRepositoryError,
     FileUploadWriteRepository, PostgresFileUploadRepository,
 };
 
 use logging::configure_logging;
 use routes::json_error_handler;
 
-pub const SERVER_VERSION: &str = "0.0.21";
+pub const SERVER_VERSION: &str = "0.0.22";
 pub const SERVER_VERSION_CODE: u64 = 1;
 
 pub async fn serve(settings: Settings) -> std::io::Result<()> {

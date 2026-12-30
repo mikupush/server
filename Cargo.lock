@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "mikupush-server"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "accept-language",
  "actix-files",
